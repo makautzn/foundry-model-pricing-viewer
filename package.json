@@ -1,0 +1,24 @@
+{
+  "name": "foundry-model-pricing-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local SPA to compare Microsoft Foundry model prices across deployment types using the Azure Retail Prices API and the official PTU sizing parameters.",
+  "scripts": {
+    "dev": "node server/server.mjs --dev",
+    "build": "tsc --noEmit && vite build",
+    "start": "node server/server.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "refresh:ptu": "node scripts/scrape-ptu.mjs",
+    "diag": "tsx scripts/diagnose-meters.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "cheerio": "^1.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vite": "^6.0.0",
+    "vitest": "^2.1.0"
+  }
+}

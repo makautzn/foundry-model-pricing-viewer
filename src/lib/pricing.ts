@@ -1,0 +1,274 @@
+import { parseRetailItems } from './meterParser';
+import type {
+  ContextTier, Direction, MeterRef, ModelSizing, Offer, ParseResult, PtuRate, PtuSizingFile, RetailItem, Scope, TokenPrice,
+} from './types';
+
+export interface CatalogModel {
+  key: string;
+  name: string;
+  hasLongContext: boolean;
+  offers: Set<Offer>;
+  prices: TokenPrice[];
+}
+
+export interface Catalog {
+  models: CatalogModel[];
+  byKey: Map<string, CatalogModel>;
+  ptuRates: Partial<Record<Scope, PtuRate>>;
+  unmatched: ParseResult['unmatched'];
+  skippedCount: number;
+}
+
+export function buildCatalog(items: RetailItem[]): Catalog {
+  const parsed = parseRetailItems(items);
+  const byKey = new Map<string, CatalogModel>();
+  for (const p of parsed.prices) {
+    let m = byKey.get(p.modelKey);
+    if (!m) byKey.set(p.modelKey, (m = { key: p.modelKey, name: p.modelName, hasLongContext: false, offers: new Set(), prices: [] }));
+    m.prices.push(p);
+    m.offers.add(p.offer);
+    if (p.context === 'long') m.hasLongContext = true;
+  }
+  // A model needs at least an input price to be priceable.
+  const models = [...byKey.values()]
+    .filter((m) => m.prices.some((p) => p.direction === 'input'))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  return { models, byKey, ptuRates: parsed.ptuRates, unmatched: parsed.unmatched, skippedCount: parsed.skippedCount };
+}
+
+export function priceFor(model: CatalogModel, offer: Offer, scope: Scope, direction: Direction, context: ContextTier): TokenPrice | undefined {
+  const find = (c: ContextTier) =>
+    model.prices.find((p) => p.offer === offer && p.scope === scope && p.direction === direction && p.context === c);
+  return find(context) ?? (context === 'long' ? find('short') : undefined);
+}
+
+/** Matches a retail model key to a model published in the Learn PTU sizing tables. */
+export function findSizing(modelKey: string, sizing: PtuSizingFile): ModelSizing | undefined {
+  const bare = modelKey.replace(/-\d{4,8}$/, '');
+  const candidates = [modelKey, bare, `${bare}-instruct`];
+  for (const c of candidates) {
+    const hit = sizing.models.find((m) => m.model === c);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+export interface Workload {
+  inputTpm: number;
+  outputTpm: number;
+  /** Share of input tokens served from the prompt cache, 0..1. */
+  cacheRate: number;
+  /** Average load as a share of the peak load, 0..1 (affects pay-as-you-go cost, not PTU sizing). */
+  avgToPeak: number;
+  hoursPerMonth: number;
+  context: ContextTier;
+  /** Negotiated discount, 0..1. */
+  discount: number;
+  reservation: 'none' | '1m' | '1y';
+}
+
+export interface CostLine {
+  label: string;
+  tokensPerMonth: number;
+  unitPricePerMillion: number;
+  cost: number;
+}
+
+export interface PaygResult {
+  kind: 'payg';
+  available: boolean;
+  reason?: string;
+  listMonthly: number;
+  monthly: number;
+  lines: CostLine[];
+  meters: MeterRef[];
+  warnings: string[];
+  effectivePerMillionTokens: number | null;
+}
+
+export interface PtuResult {
+  kind: 'ptu';
+  available: boolean;
+  reason?: string;
+  sizing?: ModelSizing;
+  normalizedTpm: number;
+  rawPtus: number;
+  ptus: number;
+  minimum: number;
+  increment: number;
+  hourlyRate: number;
+  rateMeter?: MeterRef;
+  /** Monthly list cost at hourly pay-as-you-go PTU rates. */
+  hourlyMonthlyList: number;
+  reservation1mMonthlyList: number | null;
+  reservation1yMonthlyList: number | null;
+  selectedPricing: 'hourly' | '1m' | '1y';
+  listMonthly: number;
+  monthly: number;
+  steps: string[];
+  warnings: string[];
+  /** Average-to-peak load above which this PTU deployment is cheaper than Standard of the same scope. */
+  breakEvenAvgToPeak: number | null;
+  standardAtPeakMonthly: number | null;
+  meters: MeterRef[];
+}
+
+const MIN_PER_HOUR = 60;
+const M = 1_000_000;
+
+export function computePayg(model: CatalogModel, offer: Offer, scope: Scope, w: Workload): PaygResult {
+  const warnings: string[] = [];
+  const empty = (reason: string): PaygResult => ({
+    kind: 'payg', available: false, reason, listMonthly: 0, monthly: 0, lines: [], meters: [], warnings, effectivePerMillionTokens: null,
+  });
+
+  const inPrice = priceFor(model, offer, scope, 'input', w.context);
+  const outPrice = priceFor(model, offer, scope, 'output', w.context);
+  if (!inPrice) return empty('No price published for this combination');
+  if (!outPrice && w.outputTpm > 0) return empty('No output price published for this combination');
+  if (w.context === 'long' && inPrice.context === 'short') warnings.push('No long-context price published; short-context prices used.');
+
+  const cachedPrice = priceFor(model, offer, scope, 'cachedInput', w.context);
+  const minutes = w.hoursPerMonth * MIN_PER_HOUR;
+  const inTok = w.inputTpm * w.avgToPeak * minutes;
+  const outTok = w.outputTpm * w.avgToPeak * minutes;
+  const cachedTok = inTok * w.cacheRate;
+  const freshTok = inTok - cachedTok;
+
+  const lines: CostLine[] = [];
+  const meters: MeterRef[] = [inPrice.meter];
+  lines.push({ label: w.cacheRate > 0 ? 'Input (uncached)' : 'Input', tokensPerMonth: freshTok, unitPricePerMillion: inPrice.pricePerMillion, cost: (freshTok / M) * inPrice.pricePerMillion });
+  if (cachedTok > 0) {
+    const cp = cachedPrice?.pricePerMillion ?? inPrice.pricePerMillion;
+    if (!cachedPrice) warnings.push('No cached-input price published; cached tokens billed at the full input price.');
+    else meters.push(cachedPrice.meter);
+    lines.push({ label: 'Input (cached)', tokensPerMonth: cachedTok, unitPricePerMillion: cp, cost: (cachedTok / M) * cp });
+  }
+  if (outPrice) {
+    meters.push(outPrice.meter);
+    lines.push({ label: 'Output', tokensPerMonth: outTok, unitPricePerMillion: outPrice.pricePerMillion, cost: (outTok / M) * outPrice.pricePerMillion });
+  }
+  const listMonthly = lines.reduce((s, l) => s + l.cost, 0);
+  const totalTok = inTok + outTok;
+  return {
+    kind: 'payg',
+    available: true,
+    listMonthly,
+    monthly: listMonthly * (1 - w.discount),
+    lines,
+    meters,
+    warnings,
+    effectivePerMillionTokens: totalTok > 0 ? (listMonthly * (1 - w.discount)) / (totalTok / M) : null,
+  };
+}
+
+export function ptuRequirement(sizing: ModelSizing, w: Workload): { normalizedTpm: number; rawPtus: number; steps: string[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const steps: string[] = [];
+  const fmt = (n: number) => n.toLocaleString('de-DE', { maximumFractionDigits: 4 });
+  if (sizing.method === 'normalized' && sizing.weights) {
+    const wt = sizing.weights;
+    const long = w.context === 'long';
+    const wIn = long ? wt.longInput : wt.shortInput;
+    const wCd = long ? wt.longCachedInput : wt.shortCachedInput;
+    const wOut = long ? wt.longOutput : wt.shortOutput;
+    const fresh = w.inputTpm * (1 - w.cacheRate);
+    const cached = w.inputTpm * w.cacheRate;
+    const normalized = fresh * wIn + cached * wCd + w.outputTpm * wOut;
+    steps.push(`Normalized TPM = uncached input ${fmt(fresh)} × ${fmt(wIn)} + cached input ${fmt(cached)} × ${fmt(wCd)} + output ${fmt(w.outputTpm)} × ${fmt(wOut)} = ${fmt(normalized)}`);
+    steps.push(`Raw PTUs = ${fmt(normalized)} ÷ ${fmt(sizing.inputTpmPerPtu)} TPM per PTU = ${fmt(normalized / sizing.inputTpmPerPtu)}`);
+    warnings.push('Cache-write tokens are not modeled.');
+    return { normalizedTpm: normalized, rawPtus: normalized / sizing.inputTpmPerPtu, steps, warnings };
+  }
+  const ratio = sizing.outputToInputRatio ?? 1;
+  const fresh = w.inputTpm * (1 - w.cacheRate);
+  const normalized = fresh + ratio * w.outputTpm;
+  steps.push(`Normalized TPM = input ${fmt(w.inputTpm)} × (1 − ${fmt(w.cacheRate * 100)}% cache) + ${fmt(ratio)} × output ${fmt(w.outputTpm)} = ${fmt(normalized)}`);
+  steps.push(`Raw PTUs = ${fmt(normalized)} ÷ ${fmt(sizing.inputTpmPerPtu)} TPM per PTU = ${fmt(normalized / sizing.inputTpmPerPtu)}`);
+  return { normalizedTpm: normalized, rawPtus: normalized / sizing.inputTpmPerPtu, steps, warnings };
+}
+
+export function roundPtus(raw: number, min: number, increment: number): number {
+  if (raw <= 0) return min;
+  const eps = 1e-9;
+  return Math.max(min, Math.ceil(raw / increment - eps) * increment);
+}
+
+export function computePtu(
+  model: CatalogModel,
+  scope: Scope,
+  w: Workload,
+  sizingFile: PtuSizingFile,
+  rates: Partial<Record<Scope, PtuRate>>,
+): PtuResult {
+  const base: PtuResult = {
+    kind: 'ptu', available: false, normalizedTpm: 0, rawPtus: 0, ptus: 0, minimum: 0, increment: 0, hourlyRate: 0,
+    hourlyMonthlyList: 0, reservation1mMonthlyList: null, reservation1yMonthlyList: null, selectedPricing: 'hourly',
+    listMonthly: 0, monthly: 0, steps: [], warnings: [], breakEvenAvgToPeak: null, standardAtPeakMonthly: null, meters: [],
+  };
+  const sizing = findSizing(model.key, sizingFile);
+  if (!sizing) return { ...base, reason: 'No PTU sizing published on Microsoft Learn for this model' };
+  base.sizing = sizing;
+  if (sizing.method === 'unsupported') return { ...base, reason: sizing.note ?? 'PTU sizing for this model is not supported by this tool' };
+
+  const regional = scope === 'regional';
+  const min = regional ? sizing.regionalMin : sizing.globalDzMin;
+  const inc = regional ? sizing.regionalIncrement : sizing.globalDzIncrement;
+  if (!min || !inc) return { ...base, reason: 'Regional provisioned deployment is not offered for this model' };
+  const rate = rates[scope];
+  if (!rate?.hourly) return { ...base, reason: 'No PTU price published for this deployment type in the selected region' };
+
+  const req = ptuRequirement(sizing, w);
+  const ptus = roundPtus(req.rawPtus, min, inc);
+  const steps = [...req.steps, `Deployed PTUs = round up to increment of ${inc}, minimum ${min} → ${ptus}`];
+
+  const hourlyMonthlyList = ptus * rate.hourly.price * w.hoursPerMonth;
+  const r1m = rate.reservation1m ? ptus * rate.reservation1m.price : null;
+  const r1y = rate.reservation1y ? (ptus * rate.reservation1y.price) / 12 : null;
+
+  let selected: PtuResult['selectedPricing'] = 'hourly';
+  let list = hourlyMonthlyList;
+  const meters = [rate.hourly.meter];
+  const warnings = [...req.warnings];
+  if (w.reservation === '1m' || w.reservation === '1y') {
+    const r = w.reservation === '1m' ? rate.reservation1m : rate.reservation1y;
+    const v = w.reservation === '1m' ? r1m : r1y;
+    if (r && v !== null) { selected = w.reservation; list = v; meters.push(r.meter); }
+    else warnings.push('Reservation price not published for this deployment type; hourly PTU price used.');
+  }
+
+  // Break-even versus Standard of the same scope, sized on the same peak volume.
+  const std = computePayg(model, 'standard', scope, { ...w, avgToPeak: 1 });
+  const standardAtPeak = std.available ? std.monthly : null;
+  const monthly = list * (1 - w.discount);
+  const breakEven = standardAtPeak && standardAtPeak > 0 ? monthly / standardAtPeak : null;
+
+  return {
+    ...base,
+    available: true,
+    normalizedTpm: req.normalizedTpm,
+    rawPtus: req.rawPtus,
+    ptus,
+    minimum: min,
+    increment: inc,
+    hourlyRate: rate.hourly.price,
+    rateMeter: rate.hourly.meter,
+    hourlyMonthlyList,
+    reservation1mMonthlyList: r1m,
+    reservation1yMonthlyList: r1y,
+    selectedPricing: selected,
+    listMonthly: list,
+    monthly,
+    steps,
+    warnings,
+    breakEvenAvgToPeak: breakEven,
+    standardAtPeakMonthly: standardAtPeak,
+    meters,
+  };
+}
+
+/** Derives peak input/output TPM from either a TPM + split or RPM + token sizes. */
+export function workloadTpm(mode: 'tpm' | 'rpm', p: { tpm: number; inputShare: number; rpm: number; promptTokens: number; responseTokens: number }) {
+  if (mode === 'rpm') return { inputTpm: p.rpm * p.promptTokens, outputTpm: p.rpm * p.responseTokens };
+  return { inputTpm: p.tpm * p.inputShare, outputTpm: p.tpm * (1 - p.inputShare) };
+}

@@ -1,0 +1,367 @@
+import './style.css';
+import sizingJson from './data/ptu-sizing.json';
+import { buildCatalog, computePayg, computePtu, workloadTpm, type Catalog, type CatalogModel, type Workload } from './lib/pricing';
+import type { PtuSizingFile } from './lib/types';
+import { CURRENCIES, REGIONS, fetchPrices, type PricesResponse } from './ui/api';
+import { renderBubble } from './ui/bubble';
+import { clear, h } from './ui/dom';
+import { dateOnly, compactTokens, num } from './ui/format';
+import { ALL_LEAVES, buildTree, type LeafView } from './ui/tree';
+
+const sizing = sizingJson as unknown as PtuSizingFile;
+
+interface State {
+  modelKey: string;
+  region: string;
+  currency: string;
+  mode: 'tpm' | 'rpm';
+  tpm: number;
+  inputShare: number; // percent
+  rpm: number;
+  promptTokens: number;
+  responseTokens: number;
+  cacheRate: number; // percent
+  avgToPeak: number; // percent
+  hours: number;
+  context: 'short' | 'long';
+  discount: number; // percent
+  reservation: 'none' | '1m' | '1y';
+}
+
+const DEFAULTS: State = {
+  modelKey: 'gpt-5.2', region: 'westeurope', currency: 'USD', mode: 'tpm', tpm: 100_000, inputShare: 80, rpm: 1000,
+  promptTokens: 200, responseTokens: 20, cacheRate: 0, avgToPeak: 100, hours: 730, context: 'short', discount: 0, reservation: 'none',
+};
+
+const STORE_KEY = 'foundry-pricing-viewer.v1';
+const state: State = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') };
+const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
+
+let catalog: Catalog | null = null;
+let prices: PricesResponse | null = null;
+let views = new Map<string, LeafView>();
+let currentModel: CatalogModel | undefined;
+
+const app = document.getElementById('app')!;
+const statusEl = h('div', { class: 'status' });
+const modelList = h('datalist', { id: 'model-list' });
+const bubble = h('div', { class: 'bubble', role: 'tooltip' });
+document.body.append(bubble);
+
+/* ---------- funnel form ---------- */
+
+type Key = keyof State;
+const inputs = new Map<Key, HTMLInputElement | HTMLSelectElement>();
+
+function numField(key: Key, label: string, opts: { min?: number; max?: number; step?: number; suffix?: string; hint?: string }) {
+  const input = h('input', { type: 'number', min: opts.min, max: opts.max, step: opts.step ?? 1, value: String(state[key]), id: `f-${key}` });
+  input.addEventListener('input', () => {
+    const v = Number(input.value);
+    if (input.value === '' || Number.isNaN(v)) return;
+    (state[key] as number) = v;
+    changed();
+  });
+  inputs.set(key, input);
+  return h('label', { class: 'field', 'data-key': key, title: opts.hint }, h('span', { class: 'lbl' }, label),
+    h('span', { class: 'ctl' }, input, opts.suffix ? h('span', { class: 'suffix' }, opts.suffix) : null));
+}
+
+function selectField(key: Key, label: string, options: [string, string][], onChange?: () => void, hint?: string) {
+  const sel = h('select', { id: `f-${key}` }, ...options.map(([v, t]) => h('option', { value: v }, t)));
+  sel.value = String(state[key]);
+  sel.addEventListener('change', () => {
+    (state[key] as string) = sel.value;
+    onChange ? onChange() : changed();
+  });
+  inputs.set(key, sel);
+  return h('label', { class: 'field', 'data-key': key, title: hint }, h('span', { class: 'lbl' }, label), h('span', { class: 'ctl' }, sel));
+}
+
+const modelInput = h('input', { type: 'text', list: 'model-list', id: 'f-model', placeholder: 'Type to search models…', autocomplete: 'off', spellcheck: 'false' });
+const pickModel = (text: string): boolean => {
+  const t = text.trim().toLowerCase();
+  const m = catalog?.models.find((x) => x.name.toLowerCase() === t || x.key === t);
+  if (!m) return false;
+  if (m.key !== state.modelKey) { state.modelKey = m.key; changed(); }
+  return true;
+};
+// A native datalist filters by the current text, so clear the box on focus to show every model.
+modelInput.addEventListener('focus', () => { modelInput.placeholder = currentModel?.name ?? 'Type to search models…'; modelInput.value = ''; });
+modelInput.addEventListener('input', (e) => {
+  const type = (e as InputEvent).inputType;
+  // Typing continues; only an option picked from the list (replacement text) selects immediately.
+  if (type === 'insertText' || type === 'deleteContentBackward' || type === 'deleteContentForward') return;
+  if (pickModel(modelInput.value)) modelInput.blur();
+});
+modelInput.addEventListener('change', () => { pickModel(modelInput.value); });
+modelInput.addEventListener('blur', () => { if (currentModel) modelInput.value = currentModel.name; });
+
+const modeToggle = h('div', { class: 'seg', role: 'group', 'aria-label': 'Workload input' },
+  ...(['tpm', 'rpm'] as const).map((m) => {
+    const b = h('button', { type: 'button', 'data-mode': m }, m === 'tpm' ? 'Tokens per minute' : 'Requests per minute');
+    b.addEventListener('click', () => { state.mode = m; changed(); });
+    return b;
+  }));
+
+const funnel = h('section', { class: 'funnel' },
+  h('div', { class: 'stage stage-1' },
+    h('div', { class: 'stage-title' }, h('b', {}, '1'), 'Model & region'),
+    h('div', { class: 'stage-body' },
+      h('label', { class: 'field grow', 'data-key': 'model' }, h('span', { class: 'lbl' }, 'Model'), h('span', { class: 'ctl' }, modelInput), modelList),
+      selectField('region', 'Region', REGIONS, () => void loadPrices(), 'Global and Data Zone meters are billed per region.'),
+      selectField('currency', 'Currency', CURRENCIES.map((c) => [c, c]), () => void loadPrices(), 'Non-USD prices are indicative.'),
+    )),
+  h('div', { class: 'stage stage-2' },
+    h('div', { class: 'stage-title' }, h('b', {}, '2'), 'Expected peak workload'),
+    h('div', { class: 'stage-body' },
+      h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Describe workload as'), modeToggle),
+      numField('tpm', 'Peak TPM (tokens / min)', { min: 0, step: 1000, hint: 'Input + output tokens per minute.' }),
+      numField('inputShare', 'Input share of tokens', { min: 0, max: 100, step: 1, suffix: '%' }),
+      numField('rpm', 'Peak RPM', { min: 0, step: 10 }),
+      numField('promptTokens', 'Avg prompt size', { min: 0, step: 10, suffix: 'tokens' }),
+      numField('responseTokens', 'Avg response size', { min: 0, step: 10, suffix: 'tokens' }),
+      numField('cacheRate', 'Prompt cache rate', { min: 0, max: 100, step: 5, suffix: '%', hint: 'Share of input tokens served from cache.' }),
+    )),
+  h('div', { class: 'stage stage-3' },
+    h('div', { class: 'stage-title' }, h('b', {}, '3'), 'Load profile & terms'),
+    h('div', { class: 'stage-body' },
+      numField('avgToPeak', 'Average load vs. peak', { min: 1, max: 100, step: 5, suffix: '%', hint: 'Pay-as-you-go bills average usage; PTUs are sized for peak.' }),
+      numField('hours', 'Hours per month', { min: 1, max: 744, step: 1 }),
+      selectField('context', 'Context tier', [['short', 'Short context'], ['long', 'Long context']], undefined, 'Where the model publishes long-context prices.'),
+      selectField('reservation', 'PTU reservation', [['none', 'None (hourly)'], ['1m', '1 month'], ['1y', '1 year']]),
+    )),
+  h('div', { class: 'stage stage-4' },
+    h('div', { class: 'stage-title' }, h('b', {}, '4'), 'Negotiated Azure discount'),
+    h('div', { class: 'stage-body' },
+      numField('discount', 'Discount off list price', { min: 0, max: 100, step: 0.5, suffix: '%', hint: 'Applied equally to every deployment type.' }),
+    )),
+);
+
+function syncFormVisibility() {
+  for (const el of funnel.querySelectorAll<HTMLElement>('[data-key]')) {
+    const k = el.dataset.key;
+    const tpmOnly = k === 'tpm' || k === 'inputShare';
+    const rpmOnly = k === 'rpm' || k === 'promptTokens' || k === 'responseTokens';
+    el.hidden = (tpmOnly && state.mode !== 'tpm') || (rpmOnly && state.mode !== 'rpm') || (k === 'context' && !currentModel?.hasLongContext);
+  }
+  for (const b of modeToggle.querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === state.mode);
+}
+
+/* ---------- tree & bubble ---------- */
+
+const tree = buildTree(showBubble, hideBubble, openPane);
+
+/* ---------- configuration pane ---------- */
+
+const closeBtn = h('button', { type: 'button', class: 'pane-close', 'aria-label': 'Close configuration' }, '✕');
+const pane = h('aside', { class: 'config-pane', role: 'dialog', 'aria-label': 'Configuration', 'aria-hidden': 'true' },
+  h('div', { class: 'pane-head' }, h('h2', {}, 'Configuration'), closeBtn),
+  funnel,
+);
+
+function openPane() {
+  hideBubble();
+  pane.classList.add('open');
+  pane.setAttribute('aria-hidden', 'false');
+  document.body.classList.add('pane-open');
+  requestAnimationFrame(() => tree.redraw());
+}
+function closePane() {
+  pane.classList.remove('open');
+  pane.setAttribute('aria-hidden', 'true');
+  document.body.classList.remove('pane-open');
+  requestAnimationFrame(() => tree.redraw());
+}
+closeBtn.addEventListener('click', closePane);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pane.classList.contains('open')) closePane(); });
+
+function updateSummary() {
+  const load = state.mode === 'tpm' ? `${compactTokens(state.tpm)} TPM` : `${num(state.rpm, 0)} RPM`;
+  const region = REGIONS.find(([k]) => k === state.region)?.[1] ?? state.region;
+  const parts = [currentModel?.name ?? state.modelKey, region, state.currency, load];
+  if (state.discount > 0) parts.push(`−${num(state.discount, 1)}%`);
+  tree.setSummary(parts.join(' · '));
+}
+
+function showBubble(id: string, anchor: HTMLElement) {
+  const v = views.get(id);
+  const def = ALL_LEAVES.find((l) => l.id === id);
+  if (!v || !def || !currentModel) return;
+  const flex = id === 'batch-global' && catalog ? computePayg(currentModel, 'flex', 'global', currentWorkload()) : undefined;
+  clear(bubble);
+  bubble.append(renderBubble({ def, result: v.result, modelName: currentModel.name, currency: state.currency, discount: state.discount / 100, hoursPerMonth: state.hours, flex }));
+  bubble.classList.add('show');
+  const a = anchor.getBoundingClientRect();
+  const b = bubble.getBoundingClientRect();
+  const margin = 10;
+  let left = a.left + a.width / 2 - b.width / 2;
+  left = Math.max(margin, Math.min(left, window.innerWidth - b.width - margin));
+  let top = a.bottom + margin;
+  if (top + b.height > window.innerHeight - margin) top = Math.max(margin, a.top - b.height - margin);
+  bubble.style.left = `${left}px`;
+  bubble.style.top = `${top}px`;
+}
+function hideBubble() { bubble.classList.remove('show'); }
+
+/* ---------- compute & render ---------- */
+
+function currentWorkload(): Workload {
+  const t = workloadTpm(state.mode, {
+    tpm: state.tpm, inputShare: state.inputShare / 100, rpm: state.rpm, promptTokens: state.promptTokens, responseTokens: state.responseTokens,
+  });
+  return {
+    inputTpm: t.inputTpm,
+    outputTpm: t.outputTpm,
+    cacheRate: state.cacheRate / 100,
+    avgToPeak: Math.min(1, Math.max(0.01, state.avgToPeak / 100)),
+    hoursPerMonth: state.hours,
+    context: currentModel?.hasLongContext ? state.context : 'short',
+    discount: Math.min(1, Math.max(0, state.discount / 100)),
+    reservation: state.reservation,
+  };
+}
+
+function compute() {
+  hideBubble();
+  updateSummary();
+  views = new Map();
+  if (!catalog || !currentModel) { tree.update(views, state.currency, 0); return; }
+  const w = currentWorkload();
+  for (const def of ALL_LEAVES) {
+    const result = def.kind === 'ptu'
+      ? computePtu(currentModel, def.scope, w, sizing, catalog.ptuRates)
+      : computePayg(currentModel, def.offer!, def.scope, w);
+    views.set(def.id, { result, cheapest: false });
+  }
+  // Highlight the cheapest real-time option: Batch is asynchronous, and the Priority leaves under Standard duplicate the Priority offer.
+  const candidates = [...views].filter(([id, v]) => v.result.available && !id.startsWith('standard-priority') && !id.startsWith('batch'));
+  if (candidates.length > 1) {
+    const min = Math.min(...candidates.map(([, v]) => v.result.monthly));
+    for (const [, v] of candidates) v.cheapest = v.result.monthly <= min + 1e-9;
+  }
+  tree.update(views, state.currency, w.discount);
+}
+
+function renderStatus(error?: string) {
+  clear(statusEl);
+  if (error) {
+    statusEl.append(h('span', { class: 'err' }, `Could not load prices: ${error}`));
+    return;
+  }
+  if (!prices) { statusEl.append('Loading prices from the Azure Retail Prices API…'); return; }
+  const refresh = h('button', { type: 'button', class: 'link' }, 'Refresh');
+  refresh.addEventListener('click', () => void loadPrices(true));
+  const region = REGIONS.find(([k]) => k === prices!.region)?.[1] ?? prices.region;
+  statusEl.append(
+    h('span', {}, 'Prices: '),
+    h('a', { href: 'https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices', target: '_blank', rel: 'noreferrer' }, 'Azure Retail Prices API'),
+    h('span', {}, ` · ${region} · ${prices.currency} · fetched ${new Date(prices.fetchedAt).toLocaleString('de-DE')}${prices.fromCache ? ' (cached)' : ''} · ${catalog?.models.length ?? 0} models `),
+    refresh,
+    h('span', { class: 'sep' }, ' | PTU sizing: '),
+    h('a', { href: sizing.source, target: '_blank', rel: 'noreferrer' }, 'Microsoft Learn'),
+    h('span', {}, ` (page updated ${dateOnly(sizing.pageUpdatedAt)})`),
+  );
+}
+
+function renderModelList() {
+  clear(modelList);
+  for (const m of catalog?.models ?? []) modelList.append(h('option', { value: m.name }));
+}
+
+function selectModel() {
+  if (!catalog) return;
+  currentModel = catalog.byKey.get(state.modelKey) ?? catalog.byKey.get(DEFAULTS.modelKey) ?? catalog.models[0];
+  if (currentModel) state.modelKey = currentModel.key;
+  modelInput.value = currentModel?.name ?? '';
+  const sz = currentModel ? sizing.models.find((m) => m.model === currentModel!.key.replace(/-\d{4,8}$/, '')) : undefined;
+  modelInput.title = sz ? `PTU sizing available (${sz.model})` : 'No PTU sizing published for this model';
+}
+
+function changed() {
+  selectModel();
+  syncFormVisibility();
+  save();
+  compute();
+}
+
+let loadSeq = 0;
+async function loadPrices(refresh = false) {
+  const seq = ++loadSeq;
+  save();
+  app.classList.add('loading');
+  prices = null;
+  renderStatus();
+  try {
+    const res = await fetchPrices(state.region, state.currency, refresh);
+    if (seq !== loadSeq) return;
+    prices = res;
+    catalog = buildCatalog(res.items);
+    renderModelList();
+    renderStatus();
+    renderDiagnostics();
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    catalog = null;
+    renderStatus(e instanceof Error ? e.message : String(e));
+  } finally {
+    if (seq === loadSeq) app.classList.remove('loading');
+  }
+  if (seq === loadSeq) changed();
+}
+
+const diagnostics = h('details', { class: 'diag' });
+function renderDiagnostics() {
+  clear(diagnostics);
+  if (!catalog) return;
+  diagnostics.append(
+    h('summary', {}, `Data diagnostics: ${catalog.unmatched.length} meters could not be classified`),
+    h('p', {}, `${catalog.skippedCount} meters were ignored on purpose (fine-tuning, hosting, tools, images, audio, per-page pricing). Unclassified meters are listed below so nothing disappears silently.`),
+    h('ul', {}, ...catalog.unmatched.slice(0, 200).map((u) => h('li', {}, `${u.productName} — ${u.skuName} (${u.reason})`))),
+  );
+}
+
+/* ---------- theme ---------- */
+
+const THEME_KEY = 'foundry-pricing-viewer.theme';
+type Theme = 'dark' | 'light';
+const storedTheme = localStorage.getItem(THEME_KEY);
+let theme: Theme = storedTheme === 'light' || storedTheme === 'dark'
+  ? storedTheme
+  : window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+const themeBtn = h('button', { class: 'theme-toggle', type: 'button' });
+function applyTheme() {
+  document.documentElement.dataset.theme = theme;
+  themeBtn.textContent = theme === 'dark' ? '☀ Light' : '☾ Dark';
+  themeBtn.title = `Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`;
+  themeBtn.setAttribute('aria-label', themeBtn.title);
+}
+themeBtn.addEventListener('click', () => {
+  theme = theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem(THEME_KEY, theme);
+  applyTheme();
+});
+applyTheme();
+
+/* ---------- layout ---------- */
+
+app.append(
+  h('header', { class: 'top' },
+    h('h1', { title: 'Click "Foundry Models" to configure the model, workload and discount. Hover a deployment type for the price details.' }, 'Foundry Model Pricing Viewer'),
+    h('div', { class: 'top-right' }, statusEl, themeBtn),
+  ),
+  h('section', { class: 'tree-wrap' },
+    h('div', { class: 'tree-head' },
+      h('p', { class: 'legend' }, h('span', { class: 'swatch' }), ' Lowest monthly cost among real-time options (Batch is asynchronous). Dashed = not published for this model/region. Hover a box for details.'),
+      h('details', { class: 'notes' },
+        h('summary', {}, 'Notes & data diagnostics'),
+        h('div', { class: 'notes-body' },
+          h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. Badges (New / Coming Soon / SLA) follow the offerings graphic; availability comes from the published meters.'),
+          diagnostics,
+        ),
+      )),
+    h('div', { class: 'tree-scroll' }, tree.root)),
+  pane,
+);
+
+syncFormVisibility();
+void loadPrices();

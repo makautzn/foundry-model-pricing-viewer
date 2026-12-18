@@ -1,0 +1,135 @@
+import { describe, expect, it } from 'vitest';
+import { decodeSku, modelIdentity, parseRetailItems } from '../src/lib/meterParser';
+import {
+  buildCatalog, computePayg, computePtu, findSizing, priceFor, ptuRequirement, roundPtus, workloadTpm, type Workload,
+} from '../src/lib/pricing';
+import type { ModelSizing, PtuSizingFile, RetailItem } from '../src/lib/types';
+import sizingJson from '../src/data/ptu-sizing.json';
+
+const sizingFile = sizingJson as unknown as PtuSizingFile;
+
+let n = 0;
+const item = (skuName: string, price: number, unit = '1M', extra: Partial<RetailItem> = {}): RetailItem => ({
+  currencyCode: 'USD', tierMinimumUnits: 0, retailPrice: price, unitPrice: price, armRegionName: 'westeurope', location: 'EU West',
+  effectiveStartDate: '2026-04-01T00:00:00Z', meterId: `m-${n++}`, meterName: `${skuName} Tokens`, productId: 'p', skuId: 's',
+  productName: 'Azure OpenAI GPT5', skuName, serviceName: 'Foundry Models', unitOfMeasure: unit, type: 'Consumption', ...extra,
+});
+
+const baseWorkload: Workload = {
+  inputTpm: 200_000, outputTpm: 20_000, cacheRate: 0, avgToPeak: 1, hoursPerMonth: 730, context: 'short', discount: 0, reservation: 'none',
+};
+
+describe('meter name decoding', () => {
+  it('decodes offer, scope, direction and context from abbreviated SKU names', () => {
+    expect(decodeSku('5.6 sol ShortCo Inp Std DZ')).toMatchObject({ offer: 'standard', scope: 'datazone', direction: 'input', context: 'short' });
+    expect(decodeSku('5.6 terra ShortCo Opt PP Gl')).toMatchObject({ offer: 'priority', scope: 'global', direction: 'output' });
+    expect(decodeSku('GPT 5 Batch outpt Glbl')).toMatchObject({ offer: 'batch', scope: 'global', direction: 'output' });
+    expect(decodeSku('6-sol LongCo Cd Wr Std DZ')).toMatchObject({ direction: 'cacheWrite30m', context: 'long' });
+    expect(decodeSku('gpt 4.1 cached Inp regnl')).toMatchObject({ direction: 'cachedInput', scope: 'regional' });
+    expect(decodeSku('4.7 Inp glbl L')).toMatchObject({ context: 'long', direction: 'input' });
+  });
+
+  it('flags fine-tuning meters as excluded', () => {
+    expect(decodeSku('4.1 ft hosting Dz').excluded).toBe(true);
+  });
+
+  it('builds stable model identities per product family', () => {
+    expect(modelIdentity('Azure OpenAI GPT5', ['56luna'])?.key).toBe('gpt-5.6-luna');
+    expect(modelIdentity('Azure OpenAI GPT5', ['5', 'mini'])?.key).toBe('gpt-5-mini');
+    expect(modelIdentity('Azure OpenAI', ['gpt', '4.1', 'mini'])?.key).toBe('gpt-4.1-mini');
+    expect(modelIdentity('Azure Grok Models', ['4.7'])?.name).toBe('Grok 4.7');
+  });
+
+  it('normalizes 1K prices to per-million and splits out PTU rates', () => {
+    const r = parseRetailItems([
+      item('gpt 4.1 Inp glbl', 0.002, '1K', { productName: 'Azure OpenAI' }),
+      item('Provisioned Managed Global', 1, '1/Hour', { productName: 'Azure OpenAI' }),
+      item('Provisioned Managed Global', 2652, '1/Hour', { type: 'Reservation', reservationTerm: '1 Year' }),
+    ]);
+    expect(r.prices[0].pricePerMillion).toBeCloseTo(2);
+    expect(r.ptuRates.global?.hourly?.price).toBe(1);
+    expect(r.ptuRates.global?.reservation1y?.price).toBe(2652);
+  });
+});
+
+describe('PTU sizing (Microsoft Learn worked example, gpt-5.2)', () => {
+  const sizing = findSizing('gpt-5.2', sizingFile) as ModelSizing;
+
+  it('uses the scraped sizing parameters', () => {
+    expect(sizing).toMatchObject({ inputTpmPerPtu: 3400, outputToInputRatio: 8, globalDzMin: 15, globalDzIncrement: 5 });
+  });
+
+  it('computes 105.88 raw PTUs → 110 deployed without cache', () => {
+    const r = ptuRequirement(sizing, baseWorkload);
+    expect(r.normalizedTpm).toBe(360_000);
+    expect(r.rawPtus).toBeCloseTo(105.88, 2);
+    expect(roundPtus(r.rawPtus, sizing.globalDzMin, sizing.globalDzIncrement)).toBe(110);
+  });
+
+  it('computes 76.47 raw PTUs → 80 deployed with 50% cache', () => {
+    const r = ptuRequirement(sizing, { ...baseWorkload, cacheRate: 0.5 });
+    expect(r.rawPtus).toBeCloseTo(76.47, 2);
+    expect(roundPtus(r.rawPtus, sizing.globalDzMin, sizing.globalDzIncrement)).toBe(80);
+  });
+
+  it('applies the minimum deployment size', () => {
+    expect(roundPtus(2, 15, 5)).toBe(15);
+    expect(roundPtus(15, 15, 5)).toBe(15);
+  });
+
+  it('derives TPM from RPM and request size', () => {
+    expect(workloadTpm('rpm', { tpm: 0, inputShare: 0, rpm: 1000, promptTokens: 200, responseTokens: 20 })).toEqual({ inputTpm: 200_000, outputTpm: 20_000 });
+  });
+});
+
+describe('normalized-token sizing (GPT-6 and newer)', () => {
+  it('weights output 5x and cached input 0.1x for gpt-6-sol', () => {
+    const sizing = findSizing('gpt-6-sol', sizingFile) as ModelSizing;
+    const r = ptuRequirement(sizing, { ...baseWorkload, inputTpm: 100_000, outputTpm: 10_000, cacheRate: 0.5 });
+    expect(r.normalizedTpm).toBeCloseTo(50_000 + 5_000 + 50_000);
+  });
+});
+
+describe('costs', () => {
+  const items: RetailItem[] = [
+    item('5 Inp Gl', 1.25), item('5 Opt Gl', 10), item('5 cd Inp Gl', 0.125),
+    item('GPT 5 Batch Inp Glbl', 0.625), item('GPT 5 Batch outpt Glbl', 5),
+    item('Provisioned Managed Global', 1, '1/Hour', { productName: 'Azure OpenAI' }),
+    item('Provisioned Managed Global', 260, '1/Hour', { type: 'Reservation', reservationTerm: '1 Month' }),
+  ];
+  const catalog = buildCatalog(items);
+  const model = catalog.byKey.get('gpt-5')!;
+
+  it('prices pay-as-you-go with cache and discount', () => {
+    const w: Workload = { ...baseWorkload, inputTpm: 1000, outputTpm: 100, cacheRate: 0.5, discount: 0.1 };
+    const r = computePayg(model, 'standard', 'global', w);
+    const minutes = 730 * 60;
+    const expected = ((500 * minutes) / 1e6) * 1.25 + ((500 * minutes) / 1e6) * 0.125 + ((100 * minutes) / 1e6) * 10;
+    expect(r.available).toBe(true);
+    expect(r.listMonthly).toBeCloseTo(expected, 6);
+    expect(r.monthly).toBeCloseTo(expected * 0.9, 6);
+  });
+
+  it('reports unavailable combinations', () => {
+    expect(computePayg(model, 'standard', 'regional', baseWorkload).available).toBe(false);
+    expect(priceFor(model, 'batch', 'global', 'input', 'short')?.pricePerMillion).toBe(0.625);
+  });
+
+  it('prices PTU hourly and with a monthly reservation, with break-even vs Standard', () => {
+    const hourly = computePtu(model, 'global', baseWorkload, sizingFile, catalog.ptuRates);
+    expect(hourly.available).toBe(true);
+    expect(hourly.ptus).toBe(80); // (200,000 + 8 × 20,000) ÷ 4,750 = 75.79 → 80
+    expect(hourly.listMonthly).toBeCloseTo(80 * 1 * 730);
+    const reserved = computePtu(model, 'global', { ...baseWorkload, reservation: '1m', discount: 0.1 }, sizingFile, catalog.ptuRates);
+    expect(reserved.selectedPricing).toBe('1m');
+    expect(reserved.listMonthly).toBe(80 * 260);
+    expect(reserved.monthly).toBeCloseTo(80 * 260 * 0.9);
+    const std = computePayg(model, 'standard', 'global', { ...baseWorkload, discount: 0.1 });
+    expect(reserved.breakEvenAvgToPeak).toBeCloseTo(reserved.monthly / std.monthly, 6);
+  });
+
+  it('explains why PTU is unavailable when there is no sizing', () => {
+    const other = buildCatalog([item('Zzz Inp Gl', 1, '1M', { productName: 'Azure Kimi' })]).models[0];
+    expect(computePtu(other, 'global', baseWorkload, sizingFile, catalog.ptuRates).available).toBe(false);
+  });
+});
