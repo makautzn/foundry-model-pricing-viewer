@@ -2,12 +2,12 @@ import './style.css';
 import sizingJson from './data/ptu-sizing.json';
 import priorityJson from './data/priority-availability.json';
 import { buildCatalog, computePayg, computePtu, findSizing, workloadTpm, type Catalog, type CatalogModel, type Workload } from './lib/pricing';
-import type { PriorityAvailabilityFile, PtuSizingFile } from './lib/types';
+import type { PriorityAvailabilityFile, PtuSizingFile, Scope } from './lib/types';
 import { CURRENCIES, REGIONS, fetchAvailability, fetchPrices, type AvailabilityResponse, type PricesResponse } from './ui/api';
 import { renderBubble } from './ui/bubble';
 import { clear, h } from './ui/dom';
 import { dateOnly, compactTokens, num } from './ui/format';
-import { ALL_LEAVES, buildTree, type LeafView } from './ui/tree';
+import { ALL_LEAVES, buildTree, offerIdOf, type LeafDef, type LeafView } from './ui/tree';
 
 const sizing = sizingJson as unknown as PtuSizingFile;
 const priorityAvailability = priorityJson as unknown as PriorityAvailabilityFile;
@@ -52,6 +52,7 @@ let prices: PricesResponse | null = null;
 let views = new Map<string, LeafView>();
 let currentModel: CatalogModel | undefined;
 let offerFilter: string | null = null;
+let scopeFilter: Scope | null = null;
 let availability: AvailabilityResponse | null = null;
 let availabilityFailed = false;
 
@@ -166,7 +167,7 @@ function syncFormVisibility() {
 
 /* ---------- tree & bubble ---------- */
 
-const tree = buildTree(showBubble, hideBubble, toggleOffer);
+const tree = buildTree(showBubble, hideBubble, toggleOffer, toggleLeaf);
 
 /* ---------- configuration pane (always visible, right-hand side) ---------- */
 
@@ -257,9 +258,14 @@ function renderStatus(error?: string) {
     h('a', { href: 'https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices', target: '_blank', rel: 'noreferrer' }, 'Azure Retail Prices API'),
     h('span', {}, ` · ${region} · ${prices.currency} · fetched ${new Date(prices.fetchedAt).toLocaleString('de-DE')}${prices.fromCache ? ' (cached)' : ''} · ${catalog?.models.length ?? 0} models `),
     refresh,
-    h('span', { class: 'sep' }, ' | PTU sizing: '),
-    h('a', { href: sizing.source, target: '_blank', rel: 'noreferrer' }, 'Microsoft Learn'),
-    h('span', {}, ` (page updated ${dateOnly(sizing.pageUpdatedAt)})`),
+    h('span', { class: 'sep' }, ' | '),
+    h('span', { class: 'src' }, 'PTU sizing: ',
+      h('a', { href: sizing.source, target: '_blank', rel: 'noreferrer' }, 'Microsoft Learn'),
+      ` (page updated ${dateOnly(sizing.pageUpdatedAt)})`),
+    h('span', { class: 'sep' }, ' | '),
+    h('span', { class: 'src' }, 'Priority availability: ',
+      h('a', { href: priorityAvailability.source, target: '_blank', rel: 'noreferrer' }, 'Microsoft Learn'),
+      ` (page updated ${dateOnly(priorityAvailability.pageUpdatedAt)})`),
   );
 }
 
@@ -273,18 +279,26 @@ const modelName = (key: string): string => (key ? availability?.names[key] ?? ca
 /* ---------- offer filter: only models and regions that exist for the selected offer ---------- */
 
 const OFFER_LABEL: Record<string, string> = { standard: 'Standard', priority: 'Priority Processing', provisioned: 'Provisioned', batch: 'Batch' };
+const SCOPE_NAME: Record<Scope, string> = { global: 'Global', datazone: 'Data Zones', regional: 'Regional' };
+const ALL_SCOPES: Scope[] = ['global', 'datazone', 'regional'];
 
-// Model keys that can be deployed with this offer in this region, from the region-wide availability crawl.
-function offerModelKeys(region: string, offer: string): string[] {
+// Model keys that can be deployed with this offer (and deployment type, if one is selected) in this region,
+// from the region-wide availability crawl.
+function offerModelKeys(region: string, offer: string, scope: Scope | null = null): string[] {
   const a = availability?.regions[region];
   if (!a) return [];
-  if (offer !== 'provisioned') return a.offers[offer] ?? [];
+  const scopes = scope ? [scope] : ALL_SCOPES;
+  if (offer !== 'provisioned') {
+    const byScope = a.offers[offer] ?? {};
+    return [...new Set(scopes.flatMap((s) => byScope[s] ?? []))];
+  }
   const rate = (s: string) => a.ptu.includes(s);
   return a.models.filter((key) => {
     const sz = findSizing(key, sizing);
     if (!sz || sz.method === 'unsupported') return false;
-    return (!!sz.globalDzMin && !!sz.globalDzIncrement && (rate('global') || rate('datazone')))
-      || (!!sz.regionalMin && !!sz.regionalIncrement && rate('regional'));
+    return scopes.some((s) => (s === 'regional'
+      ? !!sz.regionalMin && !!sz.regionalIncrement
+      : !!sz.globalDzMin && !!sz.globalDzIncrement) && rate(s));
   });
 }
 
@@ -293,7 +307,7 @@ function allowedModels(): { key: string; name: string }[] {
   if (!availability) return [];
   const keys = new Set<string>();
   for (const r of state.region ? [state.region] : Object.keys(availability.regions)) {
-    for (const k of offerModelKeys(r, offerFilter)) keys.add(k);
+    for (const k of offerModelKeys(r, offerFilter, scopeFilter)) keys.add(k);
   }
   return [...keys].map((key) => ({ key, name: availability!.names[key] ?? key })).sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -301,7 +315,7 @@ function allowedModels(): { key: string; name: string }[] {
 function allowedRegions(): [string, string][] {
   if (!offerFilter) return REGIONS;
   return REGIONS.filter(([id]) => {
-    const keys = offerModelKeys(id, offerFilter!);
+    const keys = offerModelKeys(id, offerFilter!, scopeFilter);
     return keys.length > 0 && (!state.modelKey || keys.includes(state.modelKey));
   });
 }
@@ -318,40 +332,61 @@ function renderRegionOptions() {
 
 function applyOfferFilter() {
   tree.setSelectedOffer(offerFilter);
+  tree.setSelectedScope(offerFilter, scopeFilter);
   renderModelList();
   const regionCount = renderRegionOptions();
   if (!offerFilter) { filterNote.hidden = true; return; }
-  const label = OFFER_LABEL[offerFilter] ?? offerFilter;
+  const label = (OFFER_LABEL[offerFilter] ?? offerFilter) + (scopeFilter ? ` · ${SCOPE_NAME[scopeFilter]}` : '');
   clear(filterNote);
   if (!availability) {
     filterNote.append('Checking which models and regions offer ', h('b', {}, label), '…');
   } else {
-    filterNote.append('Only ', h('b', {}, label), `: ${allowedModels().length} models · ${regionCount} regions. Click the ${label} box again to release the filter.`);
+    filterNote.append('Only ', h('b', {}, label), `: ${allowedModels().length} models · ${regionCount} regions. `,
+      scopeFilter ? `Click the ${SCOPE_NAME[scopeFilter]} box to release it, or the offer box to release the filter.` : 'Click the offer box again to release the filter. Click a deployment type to narrow further.');
   }
   filterNote.hidden = false;
+}
+
+// Pressing a new filter clears the current model and region; only available ones can be picked afterwards.
+function startFilter(offer: string, scope: Scope | null) {
+  offerFilter = offer;
+  scopeFilter = scope;
+  state.modelKey = '';
+  state.region = '';
+  void loadPrices();
+}
+
+function filterUnavailable(): boolean {
+  if (!availabilityFailed) return false;
+  clear(filterNote);
+  filterNote.append('Availability data could not be loaded, so the filter is unavailable.');
+  filterNote.hidden = false;
+  return true;
 }
 
 function toggleOffer(id: string) {
   if (offerFilter === id) {
     // Release: show everything again and bring back the previous selection unless a new one was made meanwhile.
     offerFilter = null;
+    scopeFilter = null;
     if (!state.modelKey) state.modelKey = lastModel;
     if (!state.region) state.region = lastRegion;
     applyOfferFilter();
     void loadPrices();
     return;
   }
-  if (availabilityFailed) {
-    clear(filterNote);
-    filterNote.append('Availability data could not be loaded, so the offer filter is unavailable.');
-    filterNote.hidden = false;
+  if (!filterUnavailable()) startFilter(id, null);
+}
+
+function toggleLeaf(def: LeafDef) {
+  const offer = offerIdOf(def);
+  if (offerFilter === offer && scopeFilter === def.scope) {
+    // Release only the deployment type; the offer filter stays and the lists widen accordingly.
+    scopeFilter = null;
+    applyOfferFilter();
     return;
   }
-  // Pressing an offer clears the current model and region; only available ones can be picked afterwards.
-  offerFilter = id;
-  state.modelKey = '';
-  state.region = '';
-  void loadPrices();
+  if (!filterUnavailable()) startFilter(offer, def.scope);
 }
 
 async function loadAvailability() {

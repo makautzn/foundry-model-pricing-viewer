@@ -39,6 +39,9 @@ export const EXTRA_PRIORITY: LeafDef[] = [
 
 export const ALL_LEAVES: LeafDef[] = [...OFFERS.flatMap((o) => o.leaves), ...EXTRA_PRIORITY];
 
+/** The offer box a leaf belongs to (PTU leaves hang below Provisioned). */
+export const offerIdOf = (def: LeafDef): string => (def.kind === 'ptu' ? 'provisioned' : def.offer!);
+
 export interface LeafView {
   result: PaygResult | PtuResult;
   cheapest: boolean;
@@ -50,14 +53,23 @@ export interface TreeHandle {
   setSummary(text: string): void;
   /** Marks one offer box as pressed (filter active), or releases all of them with null. */
   setSelectedOffer(id: string | null): void;
+  /** Marks the deployment-type boxes (Global / Data Zones / Regional) of the filtered offer as pressed. */
+  setSelectedScope(offer: string | null, scope: Scope | null): void;
   redraw(): void;
 }
 
-export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide: () => void, onOffer: (id: string) => void): TreeHandle {
+export function buildTree(
+  onShow: (id: string, el: HTMLElement) => void,
+  onHide: () => void,
+  onOffer: (id: string) => void,
+  onLeaf: (def: LeafDef) => void,
+): TreeHandle {
   const leafEls = new Map<string, HTMLElement>();
 
   const makeLeaf = (def: LeafDef) => {
-    const el = h('div', { class: 'leaf', tabindex: 0, 'data-leaf': def.id, role: 'button', 'aria-label': def.label },
+    const el = h('div', {
+      class: 'leaf', tabindex: 0, 'data-leaf': def.id, role: 'button', 'aria-pressed': 'false', 'aria-label': def.label,
+    },
       h('div', { class: 'leaf-label' }, def.label),
       h('div', { class: 'leaf-price' }, '–'),
       h('div', { class: 'leaf-sub' }, ''),
@@ -66,6 +78,10 @@ export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide:
     el.addEventListener('focus', () => onShow(def.id, el));
     el.addEventListener('mouseleave', onHide);
     el.addEventListener('blur', onHide);
+    el.addEventListener('click', () => onLeaf(def));
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onLeaf(def); }
+    });
     leafEls.set(def.id, el);
     return h('div', { class: 'leaf-wrap' }, el, def.badge ? h('span', { class: `badge badge-${def.badge.variant}` }, def.badge.text) : null);
   };
@@ -170,5 +186,14 @@ export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide:
     });
     root.classList.toggle('offer-filtered', id !== null);
   }
-  return { root, update, redraw, setSelectedOffer, setSummary: (t) => { summaryEl.textContent = t; requestAnimationFrame(redraw); } };
+  function setSelectedScope(offer: string | null, scope: Scope | null) {
+    for (const def of ALL_LEAVES) {
+      const on = offer !== null && scope !== null && offerIdOf(def) === offer && def.scope === scope;
+      const el = leafEls.get(def.id)!;
+      el.classList.toggle('selected', on);
+      el.setAttribute('aria-pressed', String(on));
+    }
+    root.classList.toggle('scope-filtered', offer !== null && scope !== null);
+  }
+  return { root, update, redraw, setSelectedOffer, setSelectedScope, setSummary: (t) => { summaryEl.textContent = t; requestAnimationFrame(redraw); } };
 }

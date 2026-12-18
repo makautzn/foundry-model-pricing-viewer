@@ -6,7 +6,7 @@ import { parseRetailItems } from '../src/lib/meterParser.ts';
 
 const FILE = `${CACHE_DIR}availability.json`;
 const PRIORITY_FILE = new URL('../src/data/priority-availability.json', import.meta.url);
-const VERSION = 3;
+const VERSION = 4;
 let inflight = null;
 
 async function loadPriority() {
@@ -34,7 +34,7 @@ async function crawl(priority) {
         if (p.direction !== 'input') continue;
         names[p.modelKey] = p.modelName;
         r.models.add(p.modelKey);
-        (r.offers[p.offer] ??= new Set()).add(p.modelKey);
+        ((r.offers[p.offer] ??= {})[p.scope] ??= new Set()).add(p.modelKey);
       }
       for (const [scope, rate] of Object.entries(parsed.ptuRates)) if (rate.hourly) r.ptu.add(scope);
     }
@@ -44,7 +44,9 @@ async function crawl(priority) {
   for (const [region, r] of Object.entries(regions)) {
     out[region] = {
       models: [...r.models].sort(),
-      offers: Object.fromEntries(Object.entries(r.offers).map(([o, set]) => [o, [...set].sort()])),
+      offers: Object.fromEntries(Object.entries(r.offers).map(([o, scopes]) => [
+        o, Object.fromEntries(Object.entries(scopes).map(([s, set]) => [s, [...set].sort()])),
+      ])),
       ptu: [...r.ptu].sort(),
     };
   }

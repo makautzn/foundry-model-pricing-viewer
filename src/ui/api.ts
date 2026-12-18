@@ -15,8 +15,8 @@ export interface AvailabilityResponse {
   fetchedAt: string;
   /** Display names by model key. */
   names: Record<string, string>;
-  /** Per region: all priced models, the models published per token offer, and the scopes with a PTU hourly price. */
-  regions: Record<string, { models: string[]; offers: Partial<Record<string, string[]>>; ptu: string[] }>;
+  /** Per region: all priced models, the models published per token offer and deployment scope, and the scopes with a PTU hourly price. */
+  regions: Record<string, { models: string[]; offers: Partial<Record<string, Partial<Record<string, string[]>>>>; ptu: string[] }>;
 }
 
 export async function fetchAvailability(): Promise<AvailabilityResponse> {

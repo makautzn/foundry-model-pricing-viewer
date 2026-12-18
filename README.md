@@ -15,7 +15,7 @@ Only official sources are used: the [Azure Retail Prices REST API](https://learn
 ## Features
 
 - **Full-screen tree** of all deployment types with the monthly price on every leaf. The cheapest real-time option is highlighted; boxes with no published meter are greyed out and dashed.
-- **Offer filter**: click an offer (Standard, Priority Processing, Provisioned, Batch) to clear the current model and region and restrict both dropdowns to what is published for that offer. The two lists narrow each other (picking a region shows only its models, picking a model shows only the regions that offer it). Click the offer again to release the filter and restore the previous selection; workload and discount stay untouched.
+- **Offer and deployment-type filter**: click an offer (Standard, Priority Processing, Provisioned, Batch) to clear the current model and region and restrict both dropdowns to what is published for that offer. Click a deployment type (Global, Data Zones, Regional) to narrow further to that offer and deployment type (this also clears model and region). The two lists narrow each other (picking a region shows only its models, picking a model shows only the regions that offer it). Click a deployment type again to release just that level, or the offer again to release everything and restore the previous selection; the lists update each time. Workload and discount stay untouched.
 - **Hover price bubble** per deployment type: token volumes and rates, PTU sizing steps, reservations, list price, negotiated discount, your price, blended price per 1M tokens and the source meters.
 - **Configuration pane** (always visible on the right): model, region, currency, workload as tokens per minute or requests per minute, input share, prompt cache rate, average load vs. peak, hours per month, PTU reservation (hourly / 1 month / 1 year) and the negotiated Azure discount. Changes update the tree immediately.
 - **Light and dark theme**, defaulting to your OS setting and remembered in the browser.
@@ -56,7 +56,7 @@ Other scripts:
 | PTU sizing per model (input TPM per PTU, output-to-input ratio, minimum and increment, normalized-token weights for GPT-6 and newer) | Microsoft Learn: Determine PTU sizing for a workload | Scraped into `src/data/ptu-sizing.json`. There is no API for this table, so re-run `npm run refresh:ptu` when the page changes. |
 | Priority processing availability (model × region, for Global and Data Zone standard) | Microsoft Learn: Enable priority processing for Microsoft Foundry Models | Scraped into `src/data/priority-availability.json`; re-run `npm run refresh:priority` when the page changes. |
 
-The proxy exposes `GET /api/prices?region=<armRegionName>&currency=<code>[&refresh=1]` and `GET /api/availability`, which crawls the Foundry Models meters of all regions once (about 10 s, cached for 24 h) and returns which models each offer covers per region (plus which PTU scopes have an hourly rate).
+The proxy exposes `GET /api/prices?region=<armRegionName>&currency=<code>[&refresh=1]` and `GET /api/availability`, which crawls the Foundry Models meters of all regions once (about 10 s, cached for 24 h) and returns which models each offer and deployment type covers per region (plus which PTU scopes have an hourly rate).
 
 ## How prices are computed
 
