@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPrices, isValidCurrency, isValidRegion } from './retail.mjs';
+import { getAvailability } from './availability.mjs';
 
 const dev = process.argv.includes('--dev');
 const port = Number(process.env.PORT) || 5173;
@@ -31,6 +32,13 @@ const json = (res, status, body) => {
 };
 
 async function handleApi(url, res) {
+  if (url.pathname === '/api/availability') {
+    try {
+      return json(res, 200, await getAvailability());
+    } catch (e) {
+      return json(res, 502, { error: String(e?.message ?? e) });
+    }
+  }
   if (url.pathname === '/api/prices') {
     const region = (url.searchParams.get('region') ?? 'westeurope').toLowerCase();
     const currency = (url.searchParams.get('currency') ?? 'USD').toUpperCase();

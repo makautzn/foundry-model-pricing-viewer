@@ -1,14 +1,16 @@
 import './style.css';
 import sizingJson from './data/ptu-sizing.json';
-import { buildCatalog, computePayg, computePtu, workloadTpm, type Catalog, type CatalogModel, type Workload } from './lib/pricing';
-import type { PtuSizingFile } from './lib/types';
-import { CURRENCIES, REGIONS, fetchPrices, type PricesResponse } from './ui/api';
+import priorityJson from './data/priority-availability.json';
+import { buildCatalog, computePayg, computePtu, findSizing, workloadTpm, type Catalog, type CatalogModel, type Workload } from './lib/pricing';
+import type { PriorityAvailabilityFile, PtuSizingFile } from './lib/types';
+import { CURRENCIES, REGIONS, fetchAvailability, fetchPrices, type AvailabilityResponse, type PricesResponse } from './ui/api';
 import { renderBubble } from './ui/bubble';
 import { clear, h } from './ui/dom';
 import { dateOnly, compactTokens, num } from './ui/format';
 import { ALL_LEAVES, buildTree, type LeafView } from './ui/tree';
 
 const sizing = sizingJson as unknown as PtuSizingFile;
+const priorityAvailability = priorityJson as unknown as PriorityAvailabilityFile;
 
 interface State {
   modelKey: string;
@@ -35,12 +37,23 @@ const DEFAULTS: State = {
 
 const STORE_KEY = 'foundry-pricing-viewer.v1';
 const state: State = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') };
-const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(state));
+// While an offer filter is active the model and region are cleared (empty strings); the last real selection
+// is what gets persisted and what comes back when the filter is released.
+let lastModel = state.modelKey;
+let lastRegion = state.region;
+const save = () => {
+  if (state.modelKey) lastModel = state.modelKey;
+  if (state.region) lastRegion = state.region;
+  localStorage.setItem(STORE_KEY, JSON.stringify({ ...state, modelKey: lastModel, region: lastRegion }));
+};
 
 let catalog: Catalog | null = null;
 let prices: PricesResponse | null = null;
 let views = new Map<string, LeafView>();
 let currentModel: CatalogModel | undefined;
+let offerFilter: string | null = null;
+let availability: AvailabilityResponse | null = null;
+let availabilityFailed = false;
 
 const app = document.getElementById('app')!;
 const statusEl = h('div', { class: 'status' });
@@ -80,13 +93,14 @@ function selectField(key: Key, label: string, options: [string, string][], onCha
 const modelInput = h('input', { type: 'text', list: 'model-list', id: 'f-model', placeholder: 'Type to search models…', autocomplete: 'off', spellcheck: 'false' });
 const pickModel = (text: string): boolean => {
   const t = text.trim().toLowerCase();
-  const m = catalog?.models.find((x) => x.name.toLowerCase() === t || x.key === t);
+  // Only models that are currently allowed (all of them, or those published for the active offer filter).
+  const m = allowedModels().find((x) => x.name.toLowerCase() === t || x.key === t);
   if (!m) return false;
-  if (m.key !== state.modelKey) { state.modelKey = m.key; changed(); }
+  if (m.key !== state.modelKey) { state.modelKey = m.key; changed(); if (offerFilter) applyOfferFilter(); }
   return true;
 };
 // A native datalist filters by the current text, so clear the box on focus to show every model.
-modelInput.addEventListener('focus', () => { modelInput.placeholder = currentModel?.name ?? 'Type to search models…'; modelInput.value = ''; });
+modelInput.addEventListener('focus', () => { modelInput.placeholder = currentModel?.name || 'Select a model…'; modelInput.value = ''; });
 modelInput.addEventListener('input', (e) => {
   const type = (e as InputEvent).inputType;
   // Typing continues; only an option picked from the list (replacement text) selects immediately.
@@ -94,7 +108,7 @@ modelInput.addEventListener('input', (e) => {
   if (pickModel(modelInput.value)) modelInput.blur();
 });
 modelInput.addEventListener('change', () => { pickModel(modelInput.value); });
-modelInput.addEventListener('blur', () => { if (currentModel) modelInput.value = currentModel.name; });
+modelInput.addEventListener('blur', () => { modelInput.value = currentModel?.name ?? modelName(state.modelKey); });
 
 const modeToggle = h('div', { class: 'seg', role: 'group', 'aria-label': 'Workload input' },
   ...(['tpm', 'rpm'] as const).map((m) => {
@@ -103,12 +117,15 @@ const modeToggle = h('div', { class: 'seg', role: 'group', 'aria-label': 'Worklo
     return b;
   }));
 
+const filterNote = h('p', { class: 'filter-note', hidden: true });
+
 const funnel = h('section', { class: 'funnel' },
   h('div', { class: 'stage stage-1' },
     h('div', { class: 'stage-title' }, h('b', {}, '1'), 'Model & region'),
+    filterNote,
     h('div', { class: 'stage-body' },
       h('label', { class: 'field grow', 'data-key': 'model' }, h('span', { class: 'lbl' }, 'Model'), h('span', { class: 'ctl' }, modelInput), modelList),
-      selectField('region', 'Region', REGIONS, () => void loadPrices(), 'Global and Data Zone meters are billed per region.'),
+      selectField('region', 'Region', REGIONS, () => { applyOfferFilter(); void loadPrices(); }, 'Global and Data Zone meters are billed per region.'),
       selectField('currency', 'Currency', CURRENCIES.map((c) => [c, c]), () => void loadPrices(), 'Non-USD prices are indicative.'),
     )),
   h('div', { class: 'stage stage-2' },
@@ -149,36 +166,19 @@ function syncFormVisibility() {
 
 /* ---------- tree & bubble ---------- */
 
-const tree = buildTree(showBubble, hideBubble, openPane);
+const tree = buildTree(showBubble, hideBubble, toggleOffer);
 
-/* ---------- configuration pane ---------- */
+/* ---------- configuration pane (always visible, right-hand side) ---------- */
 
-const closeBtn = h('button', { type: 'button', class: 'pane-close', 'aria-label': 'Close configuration' }, '✕');
-const pane = h('aside', { class: 'config-pane', role: 'dialog', 'aria-label': 'Configuration', 'aria-hidden': 'true' },
-  h('div', { class: 'pane-head' }, h('h2', {}, 'Configuration'), closeBtn),
+const pane = h('aside', { class: 'config-pane', 'aria-label': 'Configuration' },
+  h('div', { class: 'pane-head' }, h('h2', {}, 'Configuration')),
   funnel,
 );
 
-function openPane() {
-  hideBubble();
-  pane.classList.add('open');
-  pane.setAttribute('aria-hidden', 'false');
-  document.body.classList.add('pane-open');
-  requestAnimationFrame(() => tree.redraw());
-}
-function closePane() {
-  pane.classList.remove('open');
-  pane.setAttribute('aria-hidden', 'true');
-  document.body.classList.remove('pane-open');
-  requestAnimationFrame(() => tree.redraw());
-}
-closeBtn.addEventListener('click', closePane);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pane.classList.contains('open')) closePane(); });
-
 function updateSummary() {
   const load = state.mode === 'tpm' ? `${compactTokens(state.tpm)} TPM` : `${num(state.rpm, 0)} RPM`;
-  const region = REGIONS.find(([k]) => k === state.region)?.[1] ?? state.region;
-  const parts = [currentModel?.name ?? state.modelKey, region, state.currency, load];
+  const region = REGIONS.find(([k]) => k === state.region)?.[1] ?? (state.region || 'Select region');
+  const parts = [currentModel?.name ?? (modelName(state.modelKey) || 'Select model'), region, state.currency, load];
   if (state.discount > 0) parts.push(`−${num(state.discount, 1)}%`);
   tree.setSummary(parts.join(' · '));
 }
@@ -248,7 +248,7 @@ function renderStatus(error?: string) {
     statusEl.append(h('span', { class: 'err' }, `Could not load prices: ${error}`));
     return;
   }
-  if (!prices) { statusEl.append('Loading prices from the Azure Retail Prices API…'); return; }
+  if (!prices) { statusEl.append(state.region ? 'Loading prices from the Azure Retail Prices API…' : 'Select a model and a region to load prices.'); return; }
   const refresh = h('button', { type: 'button', class: 'link' }, 'Refresh');
   refresh.addEventListener('click', () => void loadPrices(true));
   const region = REGIONS.find(([k]) => k === prices!.region)?.[1] ?? prices.region;
@@ -265,12 +265,112 @@ function renderStatus(error?: string) {
 
 function renderModelList() {
   clear(modelList);
-  for (const m of catalog?.models ?? []) modelList.append(h('option', { value: m.name }));
+  for (const m of allowedModels()) modelList.append(h('option', { value: m.name }));
+}
+
+const modelName = (key: string): string => (key ? availability?.names[key] ?? catalog?.byKey.get(key)?.name ?? key : '');
+
+/* ---------- offer filter: only models and regions that exist for the selected offer ---------- */
+
+const OFFER_LABEL: Record<string, string> = { standard: 'Standard', priority: 'Priority Processing', provisioned: 'Provisioned', batch: 'Batch' };
+
+// Model keys that can be deployed with this offer in this region, from the region-wide availability crawl.
+function offerModelKeys(region: string, offer: string): string[] {
+  const a = availability?.regions[region];
+  if (!a) return [];
+  if (offer !== 'provisioned') return a.offers[offer] ?? [];
+  const rate = (s: string) => a.ptu.includes(s);
+  return a.models.filter((key) => {
+    const sz = findSizing(key, sizing);
+    if (!sz || sz.method === 'unsupported') return false;
+    return (!!sz.globalDzMin && !!sz.globalDzIncrement && (rate('global') || rate('datazone')))
+      || (!!sz.regionalMin && !!sz.regionalIncrement && rate('regional'));
+  });
+}
+
+function allowedModels(): { key: string; name: string }[] {
+  if (!offerFilter) return (catalog?.models ?? []).map((m) => ({ key: m.key, name: m.name }));
+  if (!availability) return [];
+  const keys = new Set<string>();
+  for (const r of state.region ? [state.region] : Object.keys(availability.regions)) {
+    for (const k of offerModelKeys(r, offerFilter)) keys.add(k);
+  }
+  return [...keys].map((key) => ({ key, name: availability!.names[key] ?? key })).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function allowedRegions(): [string, string][] {
+  if (!offerFilter) return REGIONS;
+  return REGIONS.filter(([id]) => {
+    const keys = offerModelKeys(id, offerFilter!);
+    return keys.length > 0 && (!state.modelKey || keys.includes(state.modelKey));
+  });
+}
+
+function renderRegionOptions() {
+  const sel = inputs.get('region') as HTMLSelectElement;
+  const regions = allowedRegions();
+  clear(sel);
+  if (!state.region) sel.append(h('option', { value: '', disabled: true }, 'Select a region…'));
+  for (const [id, name] of regions) sel.append(h('option', { value: id }, name));
+  sel.value = state.region;
+  return regions.length;
+}
+
+function applyOfferFilter() {
+  tree.setSelectedOffer(offerFilter);
+  renderModelList();
+  const regionCount = renderRegionOptions();
+  if (!offerFilter) { filterNote.hidden = true; return; }
+  const label = OFFER_LABEL[offerFilter] ?? offerFilter;
+  clear(filterNote);
+  if (!availability) {
+    filterNote.append('Checking which models and regions offer ', h('b', {}, label), '…');
+  } else {
+    filterNote.append('Only ', h('b', {}, label), `: ${allowedModels().length} models · ${regionCount} regions. Click the ${label} box again to release the filter.`);
+  }
+  filterNote.hidden = false;
+}
+
+function toggleOffer(id: string) {
+  if (offerFilter === id) {
+    // Release: show everything again and bring back the previous selection unless a new one was made meanwhile.
+    offerFilter = null;
+    if (!state.modelKey) state.modelKey = lastModel;
+    if (!state.region) state.region = lastRegion;
+    applyOfferFilter();
+    void loadPrices();
+    return;
+  }
+  if (availabilityFailed) {
+    clear(filterNote);
+    filterNote.append('Availability data could not be loaded, so the offer filter is unavailable.');
+    filterNote.hidden = false;
+    return;
+  }
+  // Pressing an offer clears the current model and region; only available ones can be picked afterwards.
+  offerFilter = id;
+  state.modelKey = '';
+  state.region = '';
+  void loadPrices();
+}
+
+async function loadAvailability() {
+  try {
+    availability = await fetchAvailability();
+  } catch {
+    availabilityFailed = true;
+  }
+  applyOfferFilter();
 }
 
 function selectModel() {
-  if (!catalog) return;
-  currentModel = catalog.byKey.get(state.modelKey) ?? catalog.byKey.get(DEFAULTS.modelKey) ?? catalog.models[0];
+  if (!catalog || !state.modelKey) {
+    currentModel = undefined;
+    modelInput.value = modelName(state.modelKey);
+    modelInput.title = '';
+    return;
+  }
+  currentModel = catalog.byKey.get(state.modelKey) ?? (offerFilter ? undefined : catalog.byKey.get(DEFAULTS.modelKey) ?? catalog.models[0]);
   if (currentModel) state.modelKey = currentModel.key;
   modelInput.value = currentModel?.name ?? '';
   const sz = currentModel ? sizing.models.find((m) => m.model === currentModel!.key.replace(/-\d{4,8}$/, '')) : undefined;
@@ -288,6 +388,16 @@ let loadSeq = 0;
 async function loadPrices(refresh = false) {
   const seq = ++loadSeq;
   save();
+  if (!state.region) {
+    // No region selected (offer filter active): nothing to load yet.
+    prices = null;
+    catalog = null;
+    app.classList.remove('loading');
+    renderStatus();
+    applyOfferFilter();
+    changed();
+    return;
+  }
   app.classList.add('loading');
   prices = null;
   renderStatus();
@@ -295,8 +405,8 @@ async function loadPrices(refresh = false) {
     const res = await fetchPrices(state.region, state.currency, refresh);
     if (seq !== loadSeq) return;
     prices = res;
-    catalog = buildCatalog(res.items);
-    renderModelList();
+    catalog = buildCatalog(res.items, priorityAvailability);
+    applyOfferFilter();
     renderStatus();
     renderDiagnostics();
   } catch (e) {
@@ -346,22 +456,25 @@ applyTheme();
 
 app.append(
   h('header', { class: 'top' },
-    h('h1', { title: 'Click "Foundry Models" to configure the model, workload and discount. Hover a deployment type for the price details.' }, 'Foundry Model Pricing Viewer'),
+    h('h1', { title: 'Adjust the configuration on the right. Hover a deployment type for the price details.' }, 'Foundry Model Pricing Viewer'),
     h('div', { class: 'top-right' }, statusEl, themeBtn),
   ),
-  h('section', { class: 'tree-wrap' },
-    h('div', { class: 'tree-head' },
-      h('p', { class: 'legend' }, h('span', { class: 'swatch' }), ' Lowest monthly cost among real-time options (Batch is asynchronous). Dashed = not published for this model/region. Hover a box for details.'),
-      h('details', { class: 'notes' },
-        h('summary', {}, 'Notes & data diagnostics'),
-        h('div', { class: 'notes-body' },
-          h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. Badges (New / Coming Soon / SLA) follow the offerings graphic; availability comes from the published meters.'),
-          diagnostics,
-        ),
-      )),
-    h('div', { class: 'tree-scroll' }, tree.root)),
-  pane,
+  h('div', { class: 'workspace' },
+    h('section', { class: 'tree-wrap' },
+      h('div', { class: 'tree-head' },
+        h('p', { class: 'legend' }, h('span', { class: 'swatch' }), ' Lowest monthly cost among real-time options (Batch is asynchronous). Dashed = not published for this model/region. Hover a box for details.'),
+        h('details', { class: 'notes' },
+          h('summary', {}, 'Notes & data diagnostics'),
+          h('div', { class: 'notes-body' },
+            h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. Badges (New / Coming Soon / SLA) follow the offerings graphic; availability comes from the published meters.'),
+            diagnostics,
+          ),
+        )),
+      h('div', { class: 'tree-scroll' }, tree.root)),
+    pane,
+  ),
 );
 
 syncFormVisibility();
 void loadPrices();
+void loadAvailability();

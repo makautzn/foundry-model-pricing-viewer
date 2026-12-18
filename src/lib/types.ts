@@ -99,6 +99,14 @@ export interface ModelSizing {
   note?: string;
 }
 
+export interface PriorityAvailabilityFile {
+  source: string;
+  scrapedAt: string;
+  pageUpdatedAt?: string | null;
+  /** deployment scope -> region -> model names with priority processing */
+  scopes: Partial<Record<string, Record<string, string[]>>>;
+}
+
 export interface PtuSizingFile {
   source: string;
   scrapedAt: string;

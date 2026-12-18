@@ -3,7 +3,7 @@ import { decodeSku, modelIdentity, parseRetailItems } from '../src/lib/meterPars
 import {
   buildCatalog, computePayg, computePtu, findSizing, priceFor, ptuRequirement, roundPtus, workloadTpm, type Workload,
 } from '../src/lib/pricing';
-import type { ModelSizing, PtuSizingFile, RetailItem } from '../src/lib/types';
+import type { ModelSizing, PriorityAvailabilityFile, PtuSizingFile, RetailItem } from '../src/lib/types';
 import sizingJson from '../src/data/ptu-sizing.json';
 
 const sizingFile = sizingJson as unknown as PtuSizingFile;
@@ -38,6 +38,21 @@ describe('meter name decoding', () => {
     expect(modelIdentity('Azure OpenAI GPT5', ['5', 'mini'])?.key).toBe('gpt-5-mini');
     expect(modelIdentity('Azure OpenAI', ['gpt', '4.1', 'mini'])?.key).toBe('gpt-4.1-mini');
     expect(modelIdentity('Azure Grok Models', ['4.7'])?.name).toBe('Grok 4.7');
+  });
+
+  it('only keeps priority meters where Microsoft Learn lists the model in that region and deployment type', () => {
+    const priority: PriorityAvailabilityFile = {
+      source: 'test', scrapedAt: 'x',
+      scopes: { global: { swedencentral: ['gpt-5.2'], eastus2: ['gpt-5.2'] }, datazone: { eastus2: ['gpt-5.2'] } },
+    };
+    const sku = (scope: string, model = '5.2') => `${model} Inp PP ${scope}`;
+    const keep = (s: string, region: string) => parseRetailItems([item(s, 1, '1M', { armRegionName: region })], priority).prices.length;
+    expect(keep(sku('Dz'), 'swedencentral')).toBe(0); // EU data zone: not supported
+    expect(keep(sku('Dz'), 'eastus2')).toBe(1);
+    expect(keep(sku('Gl'), 'swedencentral')).toBe(1);
+    expect(keep(sku('Gl', '5.1'), 'swedencentral')).toBe(0); // model not listed
+    expect(keep(sku('Rg'), 'eastus2')).toBe(0); // regional priority: not supported
+    expect(parseRetailItems([item(sku('Dz'), 1, '1M', { armRegionName: 'swedencentral' })]).prices).toHaveLength(1); // no table, no filter
   });
 
   it('normalizes 1K prices to per-million and splits out PTU rates', () => {

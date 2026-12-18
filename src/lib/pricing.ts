@@ -1,6 +1,6 @@
 import { parseRetailItems } from './meterParser';
 import type {
-  ContextTier, Direction, MeterRef, ModelSizing, Offer, ParseResult, PtuRate, PtuSizingFile, RetailItem, Scope, TokenPrice,
+  ContextTier, Direction, MeterRef, ModelSizing, Offer, ParseResult, PriorityAvailabilityFile, PtuRate, PtuSizingFile, RetailItem, Scope, TokenPrice,
 } from './types';
 
 export interface CatalogModel {
@@ -19,8 +19,8 @@ export interface Catalog {
   skippedCount: number;
 }
 
-export function buildCatalog(items: RetailItem[]): Catalog {
-  const parsed = parseRetailItems(items);
+export function buildCatalog(items: RetailItem[], priority?: PriorityAvailabilityFile): Catalog {
+  const parsed = parseRetailItems(items, priority);
   const byKey = new Map<string, CatalogModel>();
   for (const p of parsed.prices) {
     let m = byKey.get(p.modelKey);

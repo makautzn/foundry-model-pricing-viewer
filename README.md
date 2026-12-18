@@ -15,14 +15,15 @@ Only official sources are used: the [Azure Retail Prices REST API](https://learn
 ## Features
 
 - **Full-screen tree** of all deployment types with the monthly price on every leaf. The cheapest real-time option is highlighted; boxes with no published meter are greyed out and dashed.
+- **Offer filter**: click an offer (Standard, Priority Processing, Provisioned, Batch) to clear the current model and region and restrict both dropdowns to what is published for that offer. The two lists narrow each other (picking a region shows only its models, picking a model shows only the regions that offer it). Click the offer again to release the filter and restore the previous selection; workload and discount stay untouched.
 - **Hover price bubble** per deployment type: token volumes and rates, PTU sizing steps, reservations, list price, negotiated discount, your price, blended price per 1M tokens and the source meters.
-- **Configuration pane** (click **Foundry Models**): model, region, currency, workload as tokens per minute or requests per minute, input share, prompt cache rate, average load vs. peak, hours per month, PTU reservation (hourly / 1 month / 1 year) and the negotiated Azure discount.
+- **Configuration pane** (always visible on the right): model, region, currency, workload as tokens per minute or requests per minute, input share, prompt cache rate, average load vs. peak, hours per month, PTU reservation (hourly / 1 month / 1 year) and the negotiated Azure discount. Changes update the tree immediately.
 - **Light and dark theme**, defaulting to your OS setting and remembered in the browser.
 - Settings are persisted in `localStorage`. Numbers use German formatting (`18.396 $`, dot as thousands separator).
 
 ## Quick start
 
-Requirements: Node.js 20 or newer.
+Requirements: Node.js 24 (or 22.18+), because the server imports the TypeScript meter parser directly.
 
 ```powershell
 npm install
@@ -43,6 +44,8 @@ Other scripts:
 | `npm test` | Unit tests (meter parser, PTU sizing, cost engine) |
 | `npm run typecheck` | TypeScript check |
 | `npm run refresh:ptu` | Re-scrape the PTU sizing table from Microsoft Learn into `src/data/ptu-sizing.json` |
+| `npm run refresh:priority` | Re-scrape the priority-processing region/model availability from Microsoft Learn into `src/data/priority-availability.json` |
+| `npm run refresh` | Both of the above |
 | `npm run diag` | List Retail Prices meters the parser cannot classify |
 
 ## Data sources
@@ -51,8 +54,9 @@ Other scripts:
 | --- | --- | --- |
 | Token, PTU and reservation prices | Azure Retail Prices REST API (`serviceName eq 'Foundry Models'`, `api-version=2023-01-01-preview`) | Fetched by the local Node proxy in `server/`, cached for 24 h in `.cache/`. The API sends no CORS headers, so a browser cannot call it directly. |
 | PTU sizing per model (input TPM per PTU, output-to-input ratio, minimum and increment, normalized-token weights for GPT-6 and newer) | Microsoft Learn: Determine PTU sizing for a workload | Scraped into `src/data/ptu-sizing.json`. There is no API for this table, so re-run `npm run refresh:ptu` when the page changes. |
+| Priority processing availability (model × region, for Global and Data Zone standard) | Microsoft Learn: Enable priority processing for Microsoft Foundry Models | Scraped into `src/data/priority-availability.json`; re-run `npm run refresh:priority` when the page changes. |
 
-The proxy exposes `GET /api/prices?region=<armRegionName>&currency=<code>[&refresh=1]`.
+The proxy exposes `GET /api/prices?region=<armRegionName>&currency=<code>[&refresh=1]` and `GET /api/availability`, which crawls the Foundry Models meters of all regions once (about 10 s, cached for 24 h) and returns which models each offer covers per region (plus which PTU scopes have an hourly rate).
 
 ## How prices are computed
 
@@ -69,7 +73,7 @@ server/        retail.mjs (paged Retail Prices fetch, cache, retry), server.mjs 
 scripts/       scrape-ptu.mjs (Learn scraper), diagnose-meters.ts
 src/lib/       meterParser.ts (meter names → model/offer/scope/price), pricing.ts (cost engine), types.ts
 src/ui/        tree, bubble, format and DOM helpers, API client
-src/data/      ptu-sizing.json (scraped sizing table)
+src/data/      ptu-sizing.json (scraped sizing table), priority-availability.json (scraped priority availability)
 src/main.ts    state, configuration pane, theme, layout
 tests/         pricing.test.ts
 ```
@@ -98,6 +102,6 @@ Environment variables read by the server: `PORT`, `HOST`, `CACHE_DIR`, `MIN_REFR
 - The Retail Prices API has no model / offer / scope fields for Foundry Models. They are encoded in abbreviated meter names (for example `5.6 sol ShortCo Inp Std DZ`), which `src/lib/meterParser.ts` decodes. Meters it cannot classify are listed under **Notes & data diagnostics**. Fine-tuning, hosting, tool, image, audio and per-page meters are ignored on purpose.
 - PTU rates are per deployment type, not per model; the model only changes the number of PTUs. PTU is shown only for models with published sizing parameters.
 - Prices are retail list prices; non-USD values are indicative. Cache-write tokens are not modeled. Validate PTU counts with a benchmark, as the Learn page recommends.
-- The extra Priority Processing leaves under Standard and the New / Coming Soon / SLA badges follow the graphic. Actual availability comes from the published meters (greyed out means no meter).
+- The extra Priority Processing leaves under Standard and the New / Coming Soon / SLA badges follow the graphic. Actual availability comes from the published meters (greyed out means no meter). Exception: the Retail API lists priority meters in every region, but Microsoft Learn documents priority processing only for specific models in specific Global and Data Zone (US) regions, so the app hides all other priority meters using `src/data/priority-availability.json` (re-scrape with `npm run refresh:priority`).
 - Batch is asynchronous, so it is never highlighted as cheapest. The Batch Global bubble also shows the Flex tier price where published.
 - The region dropdown is a curated list of common Azure regions.

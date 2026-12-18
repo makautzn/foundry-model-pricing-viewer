@@ -10,8 +10,11 @@ const CACHE_DIR = process.env.CACHE_DIR ? `${process.env.CACHE_DIR.replace(/[\\/
 const TTL_MS = 24 * 60 * 60 * 1000;
 const inflight = new Map();
 
+export { ENDPOINT, API_VERSION, CACHE_DIR, TTL_MS };
+
 const options = JSON.parse(await readFile(new URL('../src/data/options.json', import.meta.url), 'utf8'));
-const REGIONS = new Set(options.regions.map(([id]) => id));
+export const REGION_IDS = new Set(options.regions.map(([id]) => id));
+const REGIONS = REGION_IDS;
 const CURRENCIES = new Set(options.currencies);
 
 // Only the regions and currencies offered in the UI are accepted, so a public deployment cannot be used to
@@ -19,7 +22,7 @@ const CURRENCIES = new Set(options.currencies);
 export const isValidRegion = (r) => REGIONS.has(r);
 export const isValidCurrency = (c) => CURRENCIES.has(c);
 
-async function fetchJson(url, attempt = 0) {
+export async function fetchJson(url, attempt = 0) {
   const res = await fetch(url, { headers: { accept: 'application/json' } });
   if ((res.status === 429 || res.status >= 500) && attempt < 5) {
     const wait = Number(res.headers.get('retry-after')) * 1000 || 1000 * 2 ** attempt;

@@ -48,10 +48,12 @@ export interface TreeHandle {
   root: HTMLElement;
   update(views: Map<string, LeafView>, currency: string, discount: number): void;
   setSummary(text: string): void;
+  /** Marks one offer box as pressed (filter active), or releases all of them with null. */
+  setSelectedOffer(id: string | null): void;
   redraw(): void;
 }
 
-export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide: () => void, onProduct: () => void): TreeHandle {
+export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide: () => void, onOffer: (id: string) => void): TreeHandle {
   const leafEls = new Map<string, HTMLElement>();
 
   const makeLeaf = (def: LeafDef) => {
@@ -69,13 +71,18 @@ export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide:
   };
 
   const summaryEl = h('span', { class: 'np-sub' }, '');
-  const productBox = h('button', { class: 'node node-product', type: 'button', 'aria-haspopup': 'dialog', title: 'Click to configure model, workload and discount' },
+  const productBox = h('div', { class: 'node node-product' },
     h('span', { class: 'np-title' }, 'Foundry Models'),
     summaryEl,
-    h('span', { class: 'np-hint' }, '⚙ Click to configure'),
   );
-  productBox.addEventListener('click', onProduct);
-  const offerBoxes = OFFERS.map((o) => h('div', { class: `node node-offer offer-${o.id}`, 'data-offer': o.id }, o.label));
+  const offerBoxes = OFFERS.map((o) => {
+    const b = h('button', {
+      class: `node node-offer offer-${o.id}`, type: 'button', 'data-offer': o.id, 'aria-pressed': 'false',
+      title: `Show only the models and regions available for ${o.label}. Click again to show all.`,
+    }, o.label);
+    b.addEventListener('click', () => onOffer(o.id));
+    return b;
+  });
   const offerCells = OFFERS.map((o, i) => h('div', { class: `cell n${o.leaves.length}` }, offerBoxes[i]));
   const leafCells = OFFERS.map((o) => h('div', { class: `cell leaf-cell n${o.leaves.length}` }, ...o.leaves.map(makeLeaf)));
   const extraWraps = EXTRA_PRIORITY.map(makeLeaf);
@@ -133,6 +140,13 @@ export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide:
       const v = views.get(def.id);
       const price = el.querySelector('.leaf-price') as HTMLElement;
       const sub = el.querySelector('.leaf-sub') as HTMLElement;
+      if (views.size === 0) {
+        // Nothing selected yet (e.g. right after an offer filter cleared the model and region).
+        el.classList.remove('unavailable', 'cheapest');
+        price.textContent = '–';
+        sub.textContent = '';
+        continue;
+      }
       el.classList.toggle('unavailable', !v || !v.result.available);
       el.classList.toggle('cheapest', !!v?.cheapest);
       if (!v || !v.result.available) {
@@ -148,5 +162,13 @@ export function buildTree(onShow: (id: string, el: HTMLElement) => void, onHide:
   }
 
   new ResizeObserver(() => redraw()).observe(root);
-  return { root, update, redraw, setSummary: (t) => { summaryEl.textContent = t; requestAnimationFrame(redraw); } };
+  function setSelectedOffer(id: string | null) {
+    offerBoxes.forEach((b, i) => {
+      const on = OFFERS[i].id === id;
+      b.classList.toggle('selected', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    root.classList.toggle('offer-filtered', id !== null);
+  }
+  return { root, update, redraw, setSelectedOffer, setSummary: (t) => { summaryEl.textContent = t; requestAnimationFrame(redraw); } };
 }

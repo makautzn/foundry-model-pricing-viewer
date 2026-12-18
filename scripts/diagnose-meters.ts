@@ -2,12 +2,13 @@
 // Usage: npx tsx scripts/diagnose-meters.ts [path-to-json-array]
 import { readFileSync } from 'node:fs';
 import { parseRetailItems } from '../src/lib/meterParser';
-import type { RetailItem } from '../src/lib/types';
+import priority from '../src/data/priority-availability.json';
+import type { PriorityAvailabilityFile, RetailItem } from '../src/lib/types';
 
 const file = process.argv[2];
 if (!file) throw new Error('pass a snapshot json path');
 const items = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as RetailItem[];
-const r = parseRetailItems(items);
+const r = parseRetailItems(items, priority as unknown as PriorityAvailabilityFile);
 console.log('prices', r.prices.length, 'unmatched', r.unmatched.length, 'skipped', r.skippedCount);
 console.log('ptu', JSON.stringify(Object.fromEntries(Object.entries(r.ptuRates).map(([k, v]) => [k, [v.hourly?.price, v.reservation1m?.price, v.reservation1y?.price]]))));
 const models = new Map<string, Set<string>>();

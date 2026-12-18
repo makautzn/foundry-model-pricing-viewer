@@ -11,6 +11,8 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "refresh:ptu": "node scripts/scrape-ptu.mjs",
+    "refresh:priority": "node scripts/scrape-priority.mjs",
+    "refresh": "npm run refresh:ptu && npm run refresh:priority",
     "diag": "tsx scripts/diagnose-meters.ts"
   },
   "devDependencies": {

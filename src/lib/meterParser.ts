@@ -4,6 +4,7 @@ import type {
   MeterRef,
   Offer,
   ParseResult,
+  PriorityAvailabilityFile,
   PtuRate,
   RetailItem,
   Scope,
@@ -172,7 +173,16 @@ function scopeFromPtuName(name: string): Scope | null {
   return null;
 }
 
-export function parseRetailItems(items: RetailItem[]): ParseResult {
+// The Retail API lists priority meters in every region, but Microsoft Learn ("Enable priority processing")
+// publishes which model is available per region for Global and Data Zone standard; regional is unsupported.
+// `priority` is that table (scraped by `npm run refresh:priority`); without it nothing is filtered.
+function priorityAllowed(priority: PriorityAvailabilityFile | undefined, scope: Scope, region: string, modelKey: string): boolean {
+  if (!priority || Object.keys(priority.scopes).length === 0) return true;
+  const models = priority.scopes[scope]?.[region];
+  return !!models && (models.includes(modelKey) || models.includes(modelKey.replace(/-\d{4,8}$/, '')));
+}
+
+export function parseRetailItems(items: RetailItem[], priority?: PriorityAvailabilityFile): ParseResult {
   const prices = new Map<string, TokenPrice & { tier: number }>();
   const ptuRates: Partial<Record<Scope, PtuRate>> = {};
   const unmatched: ParseResult['unmatched'] = [];
@@ -210,6 +220,7 @@ export function parseRetailItems(items: RetailItem[]): ParseResult {
       unmatched.push({ skuName: item.skuName, productName: item.productName, reason: 'no model name' });
       continue;
     }
+    if (d.offer === 'priority' && !priorityAllowed(priority, d.scope, item.armRegionName, id.key)) { skipped++; continue; }
 
     const k = [id.key, d.offer, d.scope, d.direction, d.context].join('|');
     const existing = prices.get(k);
