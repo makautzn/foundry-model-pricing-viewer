@@ -6,12 +6,18 @@ import { fileURLToPath } from 'node:url';
 
 const ENDPOINT = 'https://prices.azure.com/api/retail/prices';
 const API_VERSION = '2023-01-01-preview';
-const CACHE_DIR = fileURLToPath(new URL('../.cache/', import.meta.url));
+const CACHE_DIR = process.env.CACHE_DIR ? `${process.env.CACHE_DIR.replace(/[\\/]+$/, '')}/` : fileURLToPath(new URL('../.cache/', import.meta.url));
 const TTL_MS = 24 * 60 * 60 * 1000;
 const inflight = new Map();
 
-export const isValidRegion = (r) => /^[a-z0-9]{2,40}$/.test(r);
-export const isValidCurrency = (c) => /^[A-Z]{3}$/.test(c);
+const options = JSON.parse(await readFile(new URL('../src/data/options.json', import.meta.url), 'utf8'));
+const REGIONS = new Set(options.regions.map(([id]) => id));
+const CURRENCIES = new Set(options.currencies);
+
+// Only the regions and currencies offered in the UI are accepted, so a public deployment cannot be used to
+// trigger arbitrary upstream queries or fill the cache with junk.
+export const isValidRegion = (r) => REGIONS.has(r);
+export const isValidCurrency = (c) => CURRENCIES.has(c);
 
 async function fetchJson(url, attempt = 0) {
   const res = await fetch(url, { headers: { accept: 'application/json' } });
@@ -39,12 +45,14 @@ async function fetchAll(region, currency) {
 /** Returns { fetchedAt, region, currency, source, fromCache, items }; cached on disk for 24 h. */
 export async function getPrices(region, currency, { refresh = false } = {}) {
   const file = `${CACHE_DIR}prices-${region}-${currency}.json`;
-  if (!refresh) {
-    try {
-      const cached = JSON.parse(await readFile(file, 'utf8'));
-      if (Date.now() - new Date(cached.fetchedAt).getTime() < TTL_MS) return { ...cached, fromCache: true };
-    } catch { /* no usable cache */ }
-  }
+  // A manual refresh only bypasses the cache once the cached copy is older than MIN_REFRESH_MS (public hosting
+  // sets this so visitors cannot hammer the upstream API).
+  const minRefreshMs = Number(process.env.MIN_REFRESH_MS) || 0;
+  try {
+    const cached = JSON.parse(await readFile(file, 'utf8'));
+    const age = Date.now() - new Date(cached.fetchedAt).getTime();
+    if (age < (refresh ? minRefreshMs : TTL_MS)) return { ...cached, fromCache: true };
+  } catch { /* no usable cache */ }
   const key = `${region}|${currency}`;
   if (!inflight.has(key)) {
     inflight.set(key, (async () => {

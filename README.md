@@ -74,6 +74,25 @@ src/main.ts    state, configuration pane, theme, layout
 tests/         pricing.test.ts
 ```
 
+## Deploy to Azure Container Apps
+
+The repo includes an [azd](https://learn.microsoft.com/azure/developer/azure-developer-cli/) setup (`azure.yaml`, `Dockerfile`, `infra/`) that publishes the app as a public website without authentication:
+
+- Resource group with a Container Apps environment, one container app (external HTTPS ingress, 1–3 replicas), Azure Container Registry (managed-identity pull, admin user disabled) and Log Analytics.
+- The image is built remotely in ACR, so Docker is not required locally.
+- The container runs as a non-root user and serves the SPA plus the `/api/prices` proxy on port 8080, with a `/healthz` endpoint, security headers and a CSP.
+- The proxy only accepts the regions and currencies from `src/data/options.json`, caches per region and currency for 24 h, and limits manual refreshes to once every 15 minutes (`MIN_REFRESH_MS`).
+
+```powershell
+azd auth login
+azd env new foundry-pricing
+azd env set AZURE_SUBSCRIPTION_ID <subscription-id>
+azd env set AZURE_LOCATION westeurope
+azd up           # provision + build + deploy, prints the public URL (WEB_URL)
+```
+
+Environment variables read by the server: `PORT`, `HOST`, `CACHE_DIR`, `MIN_REFRESH_MS`. The first request for a region and currency after a restart fetches about 1,900 prices from the Retail Prices API and takes a few seconds; the cache lives on the container's ephemeral disk.
+
 ## Things to know
 
 - The Retail Prices API has no model / offer / scope fields for Foundry Models. They are encoded in abbreviated meter names (for example `5.6 sol ShortCo Inp Std DZ`), which `src/lib/meterParser.ts` decodes. Meters it cannot classify are listed under **Notes & data diagnostics**. Fine-tuning, hosting, tool, image, audio and per-page meters are ignored on purpose.

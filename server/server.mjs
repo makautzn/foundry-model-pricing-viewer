@@ -2,12 +2,14 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { extname, join, normalize } from 'node:path';
+import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPrices, isValidCurrency, isValidRegion } from './retail.mjs';
 
 const dev = process.argv.includes('--dev');
 const port = Number(process.env.PORT) || 5173;
+// Bind to loopback locally; containers set HOST=0.0.0.0.
+const host = process.env.HOST || '127.0.0.1';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
 
@@ -16,8 +18,15 @@ const MIME = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.map': 'application/json',
 };
 
+const SECURITY_HEADERS = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+};
+
 const json = (res, status, body) => {
-  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...SECURITY_HEADERS });
   res.end(JSON.stringify(body));
 };
 
@@ -45,21 +54,27 @@ if (dev) {
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? '/', `http://${req.headers.host}`);
-  if (url.pathname.startsWith('/api/')) return handleApi(url, res);
-  if (vite) return vite.middlewares(req, res);
-
-  const rel = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
-  let file = join(dist, rel);
-  if (!file.startsWith(dist)) { res.writeHead(403); return res.end(); }
-  if (!existsSync(file) || extname(file) === '') file = join(dist, 'index.html');
   try {
-    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
-    res.end(await readFile(file));
-  } catch {
-    res.writeHead(404);
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); return res.end(); }
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });
+    if (url.pathname.startsWith('/api/')) return await handleApi(url, res);
+    if (vite) return vite.middlewares(req, res);
+
+    const rel = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
+    let file = join(dist, rel);
+    if (file !== dist && !file.startsWith(dist + sep)) { res.writeHead(403); return res.end(); }
+    if (!existsSync(file) || extname(file) === '') file = join(dist, 'index.html');
+    const ext = extname(file);
+    // Vite emits content-hashed files under /assets, so they can be cached for a long time.
+    const cache = file.startsWith(join(dist, 'assets') + sep) ? 'public, max-age=31536000, immutable' : 'no-cache';
+    res.writeHead(200, { 'content-type': MIME[ext] ?? 'application/octet-stream', 'cache-control': cache, ...SECURITY_HEADERS });
+    res.end(req.method === 'HEAD' ? undefined : await readFile(file));
+  } catch (e) {
+    // e.g. malformed URL escapes: never let a bad request take the process down.
+    if (!res.headersSent) res.writeHead(e instanceof URIError ? 400 : 500);
     res.end();
   }
 });
 
-server.listen(port, '127.0.0.1', () => console.log(`Foundry Model Pricing Viewer: http://localhost:${port}${dev ? ' (dev)' : ''}`));
+server.listen(port, host, () => console.log(`Foundry Model Pricing Viewer: http://${host === '0.0.0.0' ? 'localhost' : host}:${port}${dev ? ' (dev)' : ''}`));

@@ -1,0 +1,13 @@
+name: foundry-model-pricing-viewer
+metadata:
+  template: foundry-model-pricing-viewer@1.0.0
+
+services:
+  web:
+    project: .
+    language: js
+    host: containerapp
+    docker:
+      path: ./Dockerfile
+      context: .
+      remoteBuild: true

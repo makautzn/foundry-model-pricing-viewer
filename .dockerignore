@@ -1,0 +1,9 @@
+.git
+.azure
+.cache
+cache
+node_modules
+dist
+infra
+*.log
+.env
