@@ -509,7 +509,7 @@ app.append(
         h('details', { class: 'notes' },
           h('summary', {}, 'Notes & data diagnostics'),
           h('div', { class: 'notes-body' },
-            h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage to hourly PTU prices only (pay-as-you-go and PTU reservations stay at list price) and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. Badges (New / Coming Soon / SLA) follow the offerings graphic; availability comes from the published meters.'),
+            h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage to hourly PTU prices only (pay-as-you-go and PTU reservations stay at list price) and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. SLA badges follow the offerings graphic; "US only" marks priority processing on Data Zones, which Microsoft Learn documents for Data Zone Standard (US) deployments only. Availability comes from the published meters.'),
             diagnostics,
           ),
         )),

@@ -4,13 +4,18 @@ import { h } from './dom';
 import { money, num } from './format';
 import { attachOfferHelp } from './offerHelp';
 
+export interface Badge {
+  text: string;
+  variant: 'sla' | 'region';
+}
+
 export interface LeafDef {
   id: string;
   label: string;
   kind: 'payg' | 'ptu';
   offer?: Offer;
   scope: Scope;
-  badge?: { text: string; variant: 'new' | 'soon' | 'sla' };
+  badges?: Badge[];
 }
 
 export interface OfferDef {
@@ -20,22 +25,26 @@ export interface OfferDef {
 }
 
 const SCOPE_LABEL: Record<Scope, string> = { global: 'Global', datazone: 'Data Zones', regional: 'Regional' };
-const leaf = (prefix: string, kind: 'payg' | 'ptu', scope: Scope, offer?: Offer, badge?: LeafDef['badge']): LeafDef => ({
-  id: `${prefix}-${scope}`, label: SCOPE_LABEL[scope], kind, scope, offer, badge,
+const leaf = (prefix: string, kind: 'payg' | 'ptu', scope: Scope, offer?: Offer, badges?: Badge[]): LeafDef => ({
+  id: `${prefix}-${scope}`, label: SCOPE_LABEL[scope], kind, scope, offer, badges,
 });
 
-/** Layout follows the "Foundry Model Offerings" graphic. Badges are static labels from that graphic. */
+const SLA: Badge = { text: 'SLA', variant: 'sla' };
+// Microsoft Learn: priority processing runs on Global Standard and Data Zone Standard (US) deployments only.
+const US_ONLY: Badge = { text: 'US only', variant: 'region' };
+
+/** Layout follows the "Foundry Model Offerings" graphic. Badges are static labels. */
 export const OFFERS: OfferDef[] = [
   { id: 'standard', label: 'Standard', leaves: [leaf('standard', 'payg', 'global', 'standard'), leaf('standard', 'payg', 'datazone', 'standard'), leaf('standard', 'payg', 'regional', 'standard')] },
-  { id: 'priority', label: 'Priority Processing', leaves: [leaf('priority', 'payg', 'global', 'priority', { text: 'New', variant: 'new' }), leaf('priority', 'payg', 'datazone', 'priority', { text: 'Coming Soon', variant: 'soon' })] },
-  { id: 'provisioned', label: 'Provisioned', leaves: [leaf('provisioned', 'ptu', 'global', undefined, { text: 'SLA', variant: 'sla' }), leaf('provisioned', 'ptu', 'datazone', undefined, { text: 'SLA', variant: 'sla' }), leaf('provisioned', 'ptu', 'regional', undefined, { text: 'SLA', variant: 'sla' })] },
+  { id: 'priority', label: 'Priority Processing', leaves: [leaf('priority', 'payg', 'global', 'priority', [SLA]), leaf('priority', 'payg', 'datazone', 'priority', [SLA, US_ONLY])] },
+  { id: 'provisioned', label: 'Provisioned', leaves: [leaf('provisioned', 'ptu', 'global', undefined, [SLA]), leaf('provisioned', 'ptu', 'datazone', undefined, [SLA]), leaf('provisioned', 'ptu', 'regional', undefined, [SLA])] },
   { id: 'batch', label: 'Batch', leaves: [leaf('batch', 'payg', 'global', 'batch'), leaf('batch', 'payg', 'datazone', 'batch')] },
 ];
 
 /** Priority Processing deployments shown below Standard Global / Data Zones in the graphic. */
 export const EXTRA_PRIORITY: LeafDef[] = [
-  { id: 'standard-priority-global', label: 'Priority Processing', kind: 'payg', offer: 'priority', scope: 'global', badge: { text: 'SLA', variant: 'sla' } },
-  { id: 'standard-priority-datazone', label: 'Priority Processing', kind: 'payg', offer: 'priority', scope: 'datazone', badge: { text: 'SLA', variant: 'sla' } },
+  { id: 'standard-priority-global', label: 'Priority Processing', kind: 'payg', offer: 'priority', scope: 'global', badges: [SLA] },
+  { id: 'standard-priority-datazone', label: 'Priority Processing', kind: 'payg', offer: 'priority', scope: 'datazone', badges: [SLA, US_ONLY] },
 ];
 
 export const ALL_LEAVES: LeafDef[] = [...OFFERS.flatMap((o) => o.leaves), ...EXTRA_PRIORITY];
@@ -84,7 +93,10 @@ export function buildTree(
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onLeaf(def); }
     });
     leafEls.set(def.id, el);
-    return h('div', { class: 'leaf-wrap' }, el, def.badge ? h('span', { class: `badge badge-${def.badge.variant}` }, def.badge.text) : null);
+    const badges = def.badges?.length
+      ? h('div', { class: 'badges' }, ...def.badges.map((b) => h('span', { class: `badge badge-${b.variant}` }, b.text)))
+      : null;
+    return h('div', { class: 'leaf-wrap' }, el, badges);
   };
 
   const summaryEl = h('span', { class: 'np-sub' }, '');

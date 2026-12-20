@@ -207,8 +207,10 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
 /* Every leaf has the same height and a reserved badge row so all boxes line up on a common baseline. */
 .leaf-wrap { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 5px; }
 .leaf-wrap::after { content: ''; display: block; height: var(--badge-row); order: 3; }
-.leaf-wrap:has(.badge)::after { display: none; }
-.leaf-wrap .badge { height: var(--badge-row); display: inline-flex; align-items: center; order: 3; }
+.leaf-wrap:has(.badges)::after { display: none; }
+/* One badge row is reserved for every leaf; a second badge ("US only") hangs below it without moving the leaf. */
+.leaf-wrap .badges { height: var(--badge-row); display: flex; flex-direction: column; align-items: center; gap: 4px; order: 3; }
+.leaf-wrap .badge { height: var(--badge-row); flex-shrink: 0; display: inline-flex; align-items: center; }
 .leaf {
   width: var(--leaf-w); height: var(--leaf-h); padding: 6px 4px; background: var(--leaf-bg); color: var(--leaf-text); border: 1.5px solid var(--leaf-border); border-radius: 12px;
   text-align: center; cursor: default; display: flex; flex-direction: column; justify-content: center; gap: 2px;
