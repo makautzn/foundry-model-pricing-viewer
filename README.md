@@ -19,6 +19,7 @@ Only official sources are used: the [Azure Retail Prices REST API](https://learn
 - **Hover price bubble** per deployment type: token volumes and rates, PTU sizing steps, reservations, list price, negotiated discount, your price, blended price per 1M tokens and the source meters.
 - **Configuration pane** (always visible on the right): model, region, currency, workload as tokens per minute or requests per minute, input share, prompt cache rate, average load vs. peak, hours per month, PTU reservation (hourly / 1 month / 1 year) and the negotiated Azure discount. Changes update the tree immediately.
 - **Section tooltips**: hover (or keyboard-focus) the numbered headers 1–4 of the configuration pane to see how that section influences the final price.
+- **Offer tooltips**: hover (or keyboard-focus) an offer box (Standard, Priority Processing, Provisioned, Batch) for a short explanation of the offer (billing, latency, availability, typical use) with links to the official Microsoft Learn documentation. The tooltip stays open while you move the pointer onto it, Tab moves from the offer box into its links, and clicking the box (to filter) closes it so the deployment types below stay clickable.
 - **Light and dark theme**, defaulting to your OS setting and remembered in the browser.
 - Settings are persisted in `localStorage`. Numbers use German formatting (`18.396 $`, dot as thousands separator).
 
@@ -63,7 +64,7 @@ The proxy exposes `GET /api/prices?region=<armRegionName>&currency=<code>[&refre
 
 - **Pay-as-you-go** (Standard, Priority, Batch): `input × (1 − cache) × input price + input × cache × cached-input price + output × output price`. Volume is peak workload × "average load vs. peak" × hours per month (default 730).
 - **Provisioned**: PTUs are sized for peak load with the Learn formulas: `normalized TPM = input × (1 − cache) + ratio × output`, then `PTUs = normalized TPM ÷ input TPM per PTU`, rounded up to the model's increment and minimum. GPT-6 and newer use the normalized-token weights instead. Cost is PTUs × hourly rate × hours, or the 1-month / 1-year reservation price per PTU. The bubble also shows the average-load break-even versus Standard of the same scope.
-- **Negotiated discount** is a flat percentage applied to every deployment type. It does not replace your EA / MCA price sheet.
+- **Negotiated discount** is a flat percentage applied to hourly PTU prices only. Pay-as-you-go (Standard, Priority Processing, Batch) and PTU reservations (1 month / 1 year) are shown at list price; if a reservation is not published for a deployment type, the hourly price is used and the discount applies. The Provisioned break-even compares against Standard at list price. It does not replace your EA / MCA price sheet.
 
 Example from the Learn page: GPT-5.2 with 100K TPM, 80 % input and no cache needs 75 PTUs on Data Zones (70.6 rounded up to the increment of 5).
 

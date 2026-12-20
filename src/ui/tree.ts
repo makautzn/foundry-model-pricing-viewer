@@ -2,6 +2,7 @@ import type { Offer, Scope } from '../lib/types';
 import type { PaygResult, PtuResult } from '../lib/pricing';
 import { h } from './dom';
 import { money, num } from './format';
+import { attachOfferHelp } from './offerHelp';
 
 export interface LeafDef {
   id: string;
@@ -92,11 +93,12 @@ export function buildTree(
     summaryEl,
   );
   const offerBoxes = OFFERS.map((o) => {
+    // The explanation (with docs links) comes from attachOfferHelp, so no native title tooltip here.
     const b = h('button', {
       class: `node node-offer offer-${o.id}`, type: 'button', 'data-offer': o.id, 'aria-pressed': 'false',
-      title: `Show only the models and regions available for ${o.label}. Click again to show all.`,
     }, o.label);
     b.addEventListener('click', () => onOffer(o.id));
+    attachOfferHelp(b, o.id);
     return b;
   });
   const offerCells = OFFERS.map((o, i) => h('div', { class: `cell n${o.leaves.length}` }, offerBoxes[i]));
@@ -171,8 +173,10 @@ export function buildTree(
         continue;
       }
       price.textContent = `${money(v.result.monthly, currency)}`;
-      if (v.result.kind === 'ptu') sub.textContent = `${num(v.result.ptus, 0)} PTU · /mo`;
-      else sub.textContent = discount > 0 ? `/mo · −${num(discount * 100, 1)}%` : '/mo';
+      // Only hourly PTU carries the negotiated discount, so only those leaves show it.
+      if (v.result.kind === 'ptu') {
+        sub.textContent = `${num(v.result.ptus, 0)} PTU · ${discount > 0 && v.result.selectedPricing === 'hourly' ? `−${num(discount * 100, 1)}%` : '/mo'}`;
+      } else sub.textContent = '/mo';
     }
     requestAnimationFrame(redraw);
   }

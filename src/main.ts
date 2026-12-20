@@ -58,7 +58,7 @@ let availability: AvailabilityResponse | null = null;
 let availabilityFailed = false;
 
 const app = document.getElementById('app')!;
-const statusEl = h('div', { class: 'status' });
+const statusEl = h('div', { class: 'status-text' });
 const modelList = h('datalist', { id: 'model-list' });
 const bubble = h('div', { class: 'bubble', role: 'tooltip' });
 document.body.append(bubble);
@@ -152,7 +152,7 @@ const funnel = h('section', { class: 'funnel' },
   h('div', { class: 'stage stage-4' },
     stageTitle(4),
     h('div', { class: 'stage-body' },
-      numField('discount', 'Discount off list price', { min: 0, max: 100, step: 0.5, suffix: '%', hint: 'Applied equally to every deployment type.' }),
+      numField('discount', 'Discount off list price', { min: 0, max: 100, step: 0.5, suffix: '%', hint: 'Applies to hourly Provisioned (PTU) prices only, not to pay-as-you-go or PTU reservations.' }),
     )),
 );
 
@@ -244,21 +244,28 @@ function compute() {
   tree.update(views, state.currency, w.discount);
 }
 
+// The sources are always listed, so the header keeps its height (and the tree its position) when the
+// configuration is cleared, e.g. by pressing an offer.
 function renderStatus(error?: string) {
   clear(statusEl);
-  if (error) {
-    statusEl.append(h('span', { class: 'err' }, `Could not load prices: ${error}`));
-    return;
-  }
-  if (!prices) { statusEl.append(state.region ? 'Loading prices from the Azure Retail Prices API…' : 'Select a model and a region to load prices.'); return; }
-  const refresh = h('button', { type: 'button', class: 'link' }, 'Refresh');
-  refresh.addEventListener('click', () => void loadPrices(true));
-  const region = REGIONS.find(([k]) => k === prices!.region)?.[1] ?? prices.region;
   statusEl.append(
     h('span', {}, 'Prices: '),
     h('a', { href: 'https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices', target: '_blank', rel: 'noreferrer' }, 'Azure Retail Prices API'),
-    h('span', {}, ` · ${region} · ${prices.currency} · fetched ${new Date(prices.fetchedAt).toLocaleString('de-DE')}${prices.fromCache ? ' (cached)' : ''} · ${catalog?.models.length ?? 0} models `),
-    refresh,
+  );
+  if (error) {
+    statusEl.append(' · ', h('span', { class: 'err' }, `Could not load prices: ${error}`));
+  } else if (!prices) {
+    statusEl.append(state.region ? ' · loading…' : ' · select a model and a region to load prices');
+  } else {
+    const refresh = h('button', { type: 'button', class: 'link' }, 'Refresh');
+    refresh.addEventListener('click', () => void loadPrices(true));
+    const region = REGIONS.find(([k]) => k === prices!.region)?.[1] ?? prices.region;
+    statusEl.append(
+      h('span', {}, ` · ${region} · ${prices.currency} · fetched ${new Date(prices.fetchedAt).toLocaleString('de-DE')}${prices.fromCache ? ' (cached)' : ''} · ${catalog?.models.length ?? 0} models `),
+      refresh,
+    );
+  }
+  statusEl.append(
     h('span', { class: 'sep' }, ' | '),
     h('span', { class: 'src' }, 'PTU sizing: ',
       h('a', { href: sizing.source, target: '_blank', rel: 'noreferrer' }, 'Microsoft Learn'),
@@ -493,7 +500,7 @@ applyTheme();
 app.append(
   h('header', { class: 'top' },
     h('h1', { title: 'Adjust the configuration on the right. Hover a deployment type for the price details.' }, 'Foundry Model Pricing Viewer'),
-    h('div', { class: 'top-right' }, statusEl, themeBtn),
+    h('div', { class: 'top-right' }, h('div', { class: 'status' }, statusEl), themeBtn),
   ),
   h('div', { class: 'workspace' },
     h('section', { class: 'tree-wrap' },
@@ -502,7 +509,7 @@ app.append(
         h('details', { class: 'notes' },
           h('summary', {}, 'Notes & data diagnostics'),
           h('div', { class: 'notes-body' },
-            h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. Badges (New / Coming Soon / SLA) follow the offerings graphic; availability comes from the published meters.'),
+            h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage to hourly PTU prices only (pay-as-you-go and PTU reservations stay at list price) and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. Badges (New / Coming Soon / SLA) follow the offerings graphic; availability comes from the published meters.'),
             diagnostics,
           ),
         )),

@@ -36,14 +36,15 @@ const STAGE_HELP: Record<StageId, StageHelp> = {
       { term: 'Average load vs. peak', text: 'pay-as-you-go bills only the tokens you actually use (peak × average). Provisioned is billed per deployed PTU-hour however much you use, so a low average load favours pay-as-you-go.' },
       { term: 'Hours per month', text: 'how long the workload runs (730 = always on). Scales pay-as-you-go tokens and hourly PTU charges.' },
       { term: 'Context tier', text: 'shown only for models with long-context prices. Switches to the long-context rates and PTU weights.' },
-      { term: 'PTU reservation', text: 'replaces the hourly PTU rate with the 1-month or 1-year reservation price, charged as a flat monthly amount regardless of hours. Provisioned only.' },
+      { term: 'PTU reservation', text: 'replaces the hourly PTU rate with the 1-month or 1-year reservation price, charged as a flat monthly amount regardless of hours. The negotiated discount does not apply to reservations. Provisioned only.' },
     ],
   },
   4: {
     title: 'Negotiated Azure discount',
-    summary: 'Turns list prices into your price.',
+    summary: 'Lowers the hourly Provisioned (PTU) price; every other price stays at list.',
     items: [
-      { term: 'Discount off list price', text: 'deducted from every deployment type alike: your price = list price × (1 − discount). It changes the amounts, not token volumes, PTU counts or the ranking between deployment types.' },
+      { term: 'Discount off list price', text: 'deducted from hourly PTU prices only: your price = list price × (1 − discount). Pay-as-you-go (Standard, Priority Processing, Batch) and PTU reservations are shown at list price.' },
+      { term: 'Effect on the comparison', text: 'because only hourly PTU gets cheaper, a higher discount can make hourly Provisioned the cheapest option and lowers its break-even load versus Standard. Token volumes and PTU counts do not change.' },
       { term: 'Not a price sheet', text: 'it is a flat percentage on the Retail list prices and does not replace your EA/MCA price sheet.' },
     ],
   },
