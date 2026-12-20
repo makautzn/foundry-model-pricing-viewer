@@ -1,5 +1,5 @@
 import type { Offer, Scope } from '../lib/types';
-import type { PaygResult, PtuResult } from '../lib/pricing';
+import type { PaygResult, PtuResult, Workload } from '../lib/pricing';
 import { h } from './dom';
 import { money, num } from './format';
 import { attachOfferHelp } from './offerHelp';
@@ -59,7 +59,7 @@ export interface LeafView {
 
 export interface TreeHandle {
   root: HTMLElement;
-  update(views: Map<string, LeafView>, currency: string, discount: number): void;
+  update(views: Map<string, LeafView>, currency: string, discount: number, reservation?: Workload['reservation']): void;
   setSummary(text: string): void;
   /** Marks one offer box as pressed (filter active), or releases all of them with null. */
   setSelectedOffer(id: string | null): void;
@@ -164,7 +164,7 @@ export function buildTree(
     fan(leafEls.get('standard-datazone')!, [leafEls.get('standard-priority-datazone')!]);
   }
 
-  function update(views: Map<string, LeafView>, currency: string, discount: number) {
+  function update(views: Map<string, LeafView>, currency: string, discount: number, reservation: Workload['reservation'] = 'none') {
     for (const def of ALL_LEAVES) {
       const el = leafEls.get(def.id)!;
       const v = views.get(def.id);
@@ -187,7 +187,14 @@ export function buildTree(
       price.textContent = `${money(v.result.monthly, currency)}`;
       // PTU reservations are billed at list price, so only pay-as-you-go and hourly PTU leaves show the discount.
       if (v.result.kind === 'ptu') {
-        sub.textContent = `${num(v.result.ptus, 0)} PTU · ${discount > 0 && v.result.selectedPricing === 'hourly' ? `−${num(discount * 100, 1)}%` : '/mo'}`;
+        const r = v.result;
+        sub.textContent = `${num(r.ptus, 0)} PTU · ${discount > 0 && r.selectedPricing === 'hourly' ? `−${num(discount * 100, 1)}%` : '/mo'}`;
+        // A selected reservation is named on a second line; where none is published, the hourly price is used instead.
+        if (reservation !== 'none') {
+          const applied = r.selectedPricing !== 'hourly';
+          sub.append(h('span', { class: applied ? 'leaf-term' : 'leaf-term warn' },
+            applied ? (r.selectedPricing === '1m' ? '1-month res.' : '1-year res.') : 'no res. price'));
+        }
       } else sub.textContent = discount > 0 ? `/mo · −${num(discount * 100, 1)}%` : '/mo';
     }
     requestAnimationFrame(redraw);

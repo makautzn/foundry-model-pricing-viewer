@@ -222,7 +222,10 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
 .scope-filtered .leaf:not(.selected) { opacity: .6; }
 .leaf-label { font-size: clamp(11px, min(1.7vh, calc(var(--leaf-w) * 0.14)), 16px); line-height: 1.15; }
 .leaf-price { font-size: clamp(12px, min(2.2vh, calc(var(--leaf-w) * 0.17)), 21px); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.leaf-sub { font-size: clamp(9.5px, min(1.4vh, calc(var(--leaf-w) * 0.115)), 13px); color: var(--muted); white-space: nowrap; }
+.leaf-sub { font-size: clamp(9.5px, min(1.4vh, calc(var(--leaf-w) * 0.115)), 13px); color: var(--muted); white-space: nowrap; position: relative; }
+/* Second line under the sub-label (selected PTU reservation); positioned so the leaf content stays aligned with its neighbours. */
+.leaf-term { position: absolute; top: calc(100% + 1px); left: 50%; transform: translateX(-50%); line-height: 1.1; }
+.leaf-term.warn { color: var(--warn); }
 .leaf.cheapest { border-color: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); }
 .leaf.cheapest .leaf-price { color: var(--good); }
 .leaf.unavailable { opacity: .45; border-style: dashed; }

@@ -241,7 +241,7 @@ function compute() {
     const min = Math.min(...candidates.map(([, v]) => v.result.monthly));
     for (const [, v] of candidates) v.cheapest = v.result.monthly <= min + 1e-9;
   }
-  tree.update(views, state.currency, w.discount);
+  tree.update(views, state.currency, w.discount, w.reservation);
 }
 
 // The sources are always listed, so the header keeps its height (and the tree its position) when the
