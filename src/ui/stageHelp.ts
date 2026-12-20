@@ -41,10 +41,10 @@ const STAGE_HELP: Record<StageId, StageHelp> = {
   },
   4: {
     title: 'Negotiated Azure discount',
-    summary: 'Lowers the hourly Provisioned (PTU) price; every other price stays at list.',
+    summary: 'Lowers all pay-as-you-go prices and the hourly Provisioned (PTU) price; PTU reservations stay at list.',
     items: [
-      { term: 'Discount off list price', text: 'deducted from hourly PTU prices only: your price = list price × (1 − discount). Pay-as-you-go (Standard, Priority Processing, Batch) and PTU reservations are shown at list price.' },
-      { term: 'Effect on the comparison', text: 'because only hourly PTU gets cheaper, a higher discount can make hourly Provisioned the cheapest option and lowers its break-even load versus Standard. Token volumes and PTU counts do not change.' },
+      { term: 'Discount off list price', text: 'deducted from every pay-as-you-go price (Standard, Priority Processing, Batch) and from hourly PTU prices: your price = list price × (1 − discount). PTU reservations (1 month / 1 year) are shown at list price.' },
+      { term: 'Effect on the comparison', text: 'pay-as-you-go and hourly PTU shrink by the same percentage, so their ranking and the break-even load of hourly Provisioned versus Standard stay the same. PTU reservations stay at list price, so a higher discount makes them relatively more expensive. Token volumes and PTU counts do not change.' },
       { term: 'Not a price sheet', text: 'it is a flat percentage on the Retail list prices and does not replace your EA/MCA price sheet.' },
     ],
   },

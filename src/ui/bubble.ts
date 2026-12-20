@@ -41,7 +41,7 @@ function paygBody(c: BubbleContext, r: PaygResult): HTMLElement[] {
     out.push(row(`${l.label} · ${compactTokens(l.tokensPerMonth)} tokens`, `${money(l.unitPricePerMillion, c.currency, { precise: true })}/1M → ${money(l.cost, c.currency)}`));
   }
   out.push(row('List price / month', money(r.listMonthly, c.currency), 'sep'));
-  if (c.discount > 0) out.push(row('Negotiated discount', 'hourly PTU only'));
+  if (c.discount > 0) out.push(row(`Negotiated discount (${pct(c.discount, 1)})`, `− ${money(r.listMonthly - r.monthly, c.currency)}`));
   out.push(row('Your price / month', money(r.monthly, c.currency), 'total'));
   if (r.effectivePerMillionTokens !== null) out.push(row('Blended price per 1M tokens', money(r.effectivePerMillionTokens, c.currency, { precise: true })));
   if (c.flex?.available) {
@@ -68,15 +68,15 @@ function ptuBody(c: BubbleContext, r: PtuResult): HTMLElement[] {
   if (c.discount > 0) {
     out.push(sel === 'hourly'
       ? row(`Negotiated discount (${pct(c.discount, 1)})`, `− ${money(r.listMonthly - r.monthly, c.currency)}`)
-      : row('Negotiated discount', 'hourly PTU only'));
+      : row('Negotiated discount', 'not applied to reservations'));
   }
   out.push(row('Your price / month', money(r.monthly, c.currency), 'total'));
   if (r.breakEvenAvgToPeak !== null) {
     const be = r.breakEvenAvgToPeak;
     out.push(h('div', { class: 'bnote' },
       be <= 1
-        ? `Cheaper than Standard (${SCOPE_TITLE[c.def.scope]}, list price) when average load is above ${pct(be, 0)} of peak.`
-        : `Not cheaper than Standard (${SCOPE_TITLE[c.def.scope]}, list price) even at 100% of peak load (needs ${pct(be, 0)}).`));
+        ? `Cheaper than Standard (${SCOPE_TITLE[c.def.scope]}) when average load is above ${pct(be, 0)} of peak.`
+        : `Not cheaper than Standard (${SCOPE_TITLE[c.def.scope]}) even at 100% of peak load (needs ${pct(be, 0)}).`));
   }
   return out;
 }

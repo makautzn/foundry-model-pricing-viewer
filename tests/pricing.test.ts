@@ -128,14 +128,15 @@ describe('costs', () => {
   const catalog = buildCatalog(items);
   const model = catalog.byKey.get('gpt-5')!;
 
-  it('prices pay-as-you-go with cache at list price, ignoring the negotiated discount', () => {
+  it('prices pay-as-you-go with cache and the negotiated discount', () => {
     const w: Workload = { ...baseWorkload, inputTpm: 1000, outputTpm: 100, cacheRate: 0.5, discount: 0.1 };
     const r = computePayg(model, 'standard', 'global', w);
     const minutes = 730 * 60;
     const expected = ((500 * minutes) / 1e6) * 1.25 + ((500 * minutes) / 1e6) * 0.125 + ((100 * minutes) / 1e6) * 10;
     expect(r.available).toBe(true);
     expect(r.listMonthly).toBeCloseTo(expected, 6);
-    expect(r.monthly).toBeCloseTo(expected, 6); // the negotiated discount applies to hourly PTU only
+    expect(r.monthly).toBeCloseTo(expected * 0.9, 6);
+    expect(computePayg(model, 'batch', 'global', w).monthly).toBeCloseTo(computePayg(model, 'batch', 'global', w).listMonthly * 0.9, 6);
   });
 
   it('reports unavailable combinations', () => {
@@ -153,11 +154,11 @@ describe('costs', () => {
     expect(reserved.listMonthly).toBe(80 * 260);
     expect(reserved.monthly).toBe(80 * 260); // the negotiated discount does not apply to reservations
     const std = computePayg(model, 'standard', 'global', { ...baseWorkload, discount: 0.1 });
-    expect(std.monthly).toBeCloseTo(std.listMonthly); // nor to pay-as-you-go
+    expect(std.monthly).toBeCloseTo(std.listMonthly * 0.9); // but it does apply to pay-as-you-go
     expect(reserved.breakEvenAvgToPeak).toBeCloseTo(reserved.monthly / std.monthly, 6);
   });
 
-  it('applies the negotiated discount to hourly PTU only', () => {
+  it('applies the negotiated discount to hourly PTU but not to reservations', () => {
     const hourly = computePtu(model, 'global', { ...baseWorkload, discount: 0.1 }, sizingFile, catalog.ptuRates);
     expect(hourly.selectedPricing).toBe('hourly');
     expect(hourly.monthly).toBeCloseTo(80 * 730 * 0.9);

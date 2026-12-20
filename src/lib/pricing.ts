@@ -62,7 +62,7 @@ export interface Workload {
   avgToPeak: number;
   hoursPerMonth: number;
   context: ContextTier;
-  /** Negotiated discount, 0..1. Applies to hourly PTU only (not pay-as-you-go, not PTU reservations). */
+  /** Negotiated discount, 0..1. Applies to all pay-as-you-go prices and hourly PTU, not to PTU reservations. */
   discount: number;
   reservation: 'none' | '1m' | '1y';
 }
@@ -150,16 +150,17 @@ export function computePayg(model: CatalogModel, offer: Offer, scope: Scope, w: 
   }
   const listMonthly = lines.reduce((s, l) => s + l.cost, 0);
   const totalTok = inTok + outTok;
-  // The negotiated discount applies to hourly PTU only, so pay-as-you-go is always charged at list price.
+  // The negotiated discount applies to every pay-as-you-go offer (and to hourly PTU), not to PTU reservations.
+  const monthly = listMonthly * (1 - w.discount);
   return {
     kind: 'payg',
     available: true,
     listMonthly,
-    monthly: listMonthly,
+    monthly,
     lines,
     meters,
     warnings,
-    effectivePerMillionTokens: totalTok > 0 ? listMonthly / (totalTok / M) : null,
+    effectivePerMillionTokens: totalTok > 0 ? monthly / (totalTok / M) : null,
   };
 }
 
@@ -238,10 +239,10 @@ export function computePtu(
     else warnings.push('Reservation price not published for this deployment type; hourly PTU price used.');
   }
 
-  // Break-even versus Standard of the same scope (list price, no discount), sized on the same peak volume.
+  // Break-even versus Standard of the same scope at your price (discount included), sized on the same peak volume.
   const std = computePayg(model, 'standard', scope, { ...w, avgToPeak: 1 });
   const standardAtPeak = std.available ? std.monthly : null;
-  // The negotiated discount applies to hourly PTU consumption only, not to PTU reservations.
+  // The negotiated discount applies to hourly PTU, not to PTU reservations.
   const monthly = list * (1 - (selected === 'hourly' ? w.discount : 0));
   const breakEven = standardAtPeak && standardAtPeak > 0 ? monthly / standardAtPeak : null;
 

@@ -185,10 +185,10 @@ export function buildTree(
         continue;
       }
       price.textContent = `${money(v.result.monthly, currency)}`;
-      // Only hourly PTU carries the negotiated discount, so only those leaves show it.
+      // PTU reservations are billed at list price, so only pay-as-you-go and hourly PTU leaves show the discount.
       if (v.result.kind === 'ptu') {
         sub.textContent = `${num(v.result.ptus, 0)} PTU · ${discount > 0 && v.result.selectedPricing === 'hourly' ? `−${num(discount * 100, 1)}%` : '/mo'}`;
-      } else sub.textContent = '/mo';
+      } else sub.textContent = discount > 0 ? `/mo · −${num(discount * 100, 1)}%` : '/mo';
     }
     requestAnimationFrame(redraw);
   }

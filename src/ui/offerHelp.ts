@@ -36,7 +36,7 @@ const OFFER_HELP: Record<string, OfferHelp> = {
     title: 'Provisioned',
     summary: 'Dedicated model capacity, reserved in Provisioned Throughput Units (PTUs) and held for you whether or not you send requests. Suited to predictable, high-volume, latency-sensitive production traffic.',
     items: [
-      { term: 'Billing', text: 'per PTU per hour, or with a 1-month or 1-year Azure reservation at a lower monthly rate. In this viewer the negotiated discount applies to the hourly rate only.' },
+      { term: 'Billing', text: 'per PTU per hour, or with a 1-month or 1-year Azure reservation at a lower monthly rate. In this viewer the negotiated discount applies to the hourly rate, not to reservations.' },
       { term: 'Sizing', text: 'the PTUs needed depend on model, peak TPM, input/output mix and cache rate. Each model has a minimum deployment size and an increment.' },
       { term: 'Latency', text: 'guaranteed throughput with a latency target per model. PTU quota is granted per subscription, region and deployment type.' },
     ],
