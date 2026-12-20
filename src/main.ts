@@ -70,12 +70,16 @@ const inputs = new Map<Key, HTMLInputElement | HTMLSelectElement>();
 
 function numField(key: Key, label: string, opts: { min?: number; max?: number; step?: number; suffix?: string; hint?: string }) {
   const input = h('input', { type: 'number', min: opts.min, max: opts.max, step: opts.step ?? 1, value: String(state[key]), id: `f-${key}` });
+  // An empty field counts as 0 right away; the 0 is written into the field when it loses focus, so typing is not disturbed.
   input.addEventListener('input', () => {
-    const v = Number(input.value);
-    if (input.value === '' || Number.isNaN(v)) return;
+    const v = input.value === '' ? 0 : Number(input.value);
+    if (Number.isNaN(v)) return;
     (state[key] as number) = v;
     changed();
   });
+  const fillEmpty = () => { if (input.value === '') input.value = '0'; };
+  input.addEventListener('change', fillEmpty);
+  input.addEventListener('blur', fillEmpty);
   inputs.set(key, input);
   return h('label', { class: 'field', 'data-key': key, title: opts.hint }, h('span', { class: 'lbl' }, label),
     h('span', { class: 'ctl' }, input, opts.suffix ? h('span', { class: 'suffix' }, opts.suffix) : null));
@@ -144,8 +148,8 @@ const funnel = h('section', { class: 'funnel' },
   h('div', { class: 'stage stage-3' },
     stageTitle(3),
     h('div', { class: 'stage-body' },
-      numField('avgToPeak', 'Average load vs. peak', { min: 1, max: 100, step: 5, suffix: '%', hint: 'Pay-as-you-go bills average usage; PTUs are sized for peak.' }),
-      numField('hours', 'Hours per month', { min: 1, max: 744, step: 1 }),
+      numField('avgToPeak', 'Average load vs. peak', { min: 0, max: 100, step: 5, suffix: '%', hint: 'Pay-as-you-go bills average usage; PTUs are sized for peak.' }),
+      numField('hours', 'Hours per month', { min: 0, max: 744, step: 1 }),
       selectField('context', 'Context tier', [['short', 'Short context'], ['long', 'Long context']], undefined, 'Where the model publishes long-context prices.'),
       selectField('reservation', 'PTU reservation', [['none', 'None (hourly)'], ['1m', '1 month'], ['1y', '1 year']]),
     )),
@@ -215,7 +219,7 @@ function currentWorkload(): Workload {
     inputTpm: t.inputTpm,
     outputTpm: t.outputTpm,
     cacheRate: state.cacheRate / 100,
-    avgToPeak: Math.min(1, Math.max(0.01, state.avgToPeak / 100)),
+    avgToPeak: Math.min(1, Math.max(0, state.avgToPeak / 100)),
     hoursPerMonth: state.hours,
     context: currentModel?.hasLongContext ? state.context : 'short',
     discount: Math.min(1, Math.max(0, state.discount / 100)),
