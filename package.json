@@ -13,7 +13,8 @@
     "refresh:ptu": "node scripts/scrape-ptu.mjs",
     "refresh:priority": "node scripts/scrape-priority.mjs",
     "refresh": "npm run refresh:ptu && npm run refresh:priority",
-    "diag": "tsx scripts/diagnose-meters.ts"
+    "diag": "tsx scripts/diagnose-meters.ts",
+    "validate:calculator": "node scripts/validate-calculator.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

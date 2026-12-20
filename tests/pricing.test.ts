@@ -27,6 +27,9 @@ describe('meter name decoding', () => {
     expect(decodeSku('6-sol LongCo Cd Wr Std DZ')).toMatchObject({ direction: 'cacheWrite30m', context: 'long' });
     expect(decodeSku('gpt 4.1 cached Inp regnl')).toMatchObject({ direction: 'cachedInput', scope: 'regional' });
     expect(decodeSku('4.7 Inp glbl L')).toMatchObject({ context: 'long', direction: 'input' });
+    expect(decodeSku('gpt 4o mini0718 BatchOutp DataZone')).toMatchObject({
+      modelTokens: ['gpt', '4o', 'mini', '0718'], offer: 'batch', scope: 'datazone', direction: 'output',
+    });
   });
 
   it('flags fine-tuning meters as excluded', () => {

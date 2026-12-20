@@ -78,6 +78,9 @@ interface Decoded {
 export function decodeSku(skuName: string): Decoded {
   const raw = skuName
     .replace(/\bData Zone\b/gi, 'DZ')
+    // Glued tokens, e.g. "gpt 4o mini0718 BatchOutp DataZone"
+    .replace(/\bBatch(?=(Inp|Inpt|Input|Outp|Outpt|Opt|Output)\b)/gi, 'Batch ')
+    .replace(/\bmini(?=\d{4}\b)/gi, 'mini ')
     .split(/[\s\-_/]+/)
     .filter(Boolean);
 

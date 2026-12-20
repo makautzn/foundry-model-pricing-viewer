@@ -49,6 +49,7 @@ Other scripts:
 | `npm run refresh:priority` | Re-scrape the priority-processing region/model availability from Microsoft Learn into `src/data/priority-availability.json` |
 | `npm run refresh` | Both of the above |
 | `npm run diag` | List Retail Prices meters the parser cannot classify |
+| `npm run validate:calculator` | Cross-check the Azure OpenAI prices against the [Azure Pricing Calculator](https://azure.microsoft.com/pricing/calculator/) (see below); exits with code 1 on a difference |
 
 ## Data sources
 
@@ -59,6 +60,22 @@ Other scripts:
 | Priority processing availability (model × region, for Global and Data Zone standard) | Microsoft Learn: Enable priority processing for Microsoft Foundry Models | Scraped into `src/data/priority-availability.json`; re-run `npm run refresh:priority` when the page changes. |
 
 The proxy exposes `GET /api/prices?region=<armRegionName>&currency=<code>[&refresh=1]` and `GET /api/availability`, which crawls the Foundry Models meters of all regions once (about 10 s, cached for 24 h) and returns which models each offer and deployment type covers per region (plus which PTU scopes have an hourly rate).
+
+### Validation against the Azure Pricing Calculator
+
+`npm run validate:calculator` is a development check; the app never uses the calculator. It loads the price sheet that the calculator's "Azure OpenAI" product renders (`azure.microsoft.com/api/v3/pricing/openai-service/calculator`, the request the calculator page makes; it is not a documented API). It decodes the Retail Prices API meters with the app's own parser and compares every viewer region for:
+- each language model, deployment type (Global, Data Zone, Regional, Batch, Priority Processing, Flex) and token type, including legacy GPT-3.5/GPT-4, o3 deep research and gpt-oss-120b;
+- embeddings;
+- the PTU hourly, 1-month and 1-year rates per deployment type.
+
+Prices per 1,000 tokens are converted to per million. Realtime, audio and image entries are not compared. The report also lists models that only one side has.
+
+The calculator's price sheet keeps a few GPT-5.6 prices under misleading keys. The script maps them the way the calculator UI shows them (checked in the calculator for GPT-5.6 sol, terra and luna):
+- `<model>-short-context-global` / `<model>-long-context-global` hold the Flex tier.
+- `<model>-long-context-area` holds Priority Processing Data Zone.
+- The Standard prices are under `<model>-short-global` / `<model>-long-area`.
+
+The script also reports the calculator's unused `gpt-5-priority-area` entry. The calculator UI offers no Priority Processing for GPT-5; the entry repeats the Standard Data Zone price, while the Retail meters `5 pp … Dz` are twice as high. It does not fail the check.
 
 ## How prices are computed
 
