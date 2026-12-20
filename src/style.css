@@ -115,11 +115,14 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); cur
 .funnel { display: flex; flex-direction: column; gap: 8px; }
 .stage { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; }
 .stage-4 { border-color: var(--accent-2); background: linear-gradient(180deg, var(--stage4-bg), var(--panel)); }
-.stage-title { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--stage-title); margin-bottom: 8px; font-size: 13px; }
-.stage-title b {
+.stage-title { display: flex; align-items: center; gap: 8px; width: max-content; max-width: 100%; cursor: help; border-radius: 8px; font-weight: 600; color: var(--stage-title); margin-bottom: 8px; font-size: 13px; }
+.stage-title b, .tip-title b {
   display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; flex: none;
   background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; font-size: 11px;
+  transition: box-shadow .15s;
 }
+.stage-title:hover b, .stage-title:focus-visible b { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent); }
+.stage-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .stage-body { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; align-items: end; }
 .field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .field[hidden] { display: none; }
@@ -222,6 +225,19 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
 .leaf.unavailable { opacity: .45; border-style: dashed; }
 .leaf.unavailable .leaf-price { font-size: 13px; font-weight: 500; color: var(--muted); }
 .badge { font-size: clamp(10px, 1.4vh, 13px); line-height: 1; padding: 0 6px; border-radius: 6px; border: 1px solid var(--accent-2); color: var(--badge-text); background: var(--badge-bg); white-space: nowrap; }
+
+/* ---------- section help tooltips (configuration pane headers 1-4) ---------- */
+.stage-tip {
+  position: fixed; z-index: 60; width: 340px; max-width: calc(100vw - 20px); max-height: calc(100vh - 20px); overflow: auto;
+  background: var(--bubble-bg); color: var(--text); border: 1px solid var(--bubble-border); border-radius: 14px; box-shadow: 0 18px 50px var(--bubble-shadow);
+  padding: 12px 14px; font-size: 12.5px; line-height: 1.4; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity .12s;
+}
+.stage-tip.show { opacity: 1; visibility: visible; }
+.tip-title { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; color: var(--stage-title); }
+.tip-summary { margin: 6px 0 8px; color: var(--muted); }
+.tip-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.tip-list li { padding: 6px 8px; border-radius: 8px; background: var(--note-bg); color: var(--note-text); }
+.tip-list strong { color: var(--text); font-weight: 600; }
 
 /* ---------- bubble ---------- */
 .bubble {

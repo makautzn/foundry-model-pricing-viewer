@@ -7,6 +7,7 @@ import { CURRENCIES, REGIONS, fetchAvailability, fetchPrices, type AvailabilityR
 import { renderBubble } from './ui/bubble';
 import { clear, h } from './ui/dom';
 import { dateOnly, compactTokens, num } from './ui/format';
+import { stageTitle } from './ui/stageHelp';
 import { ALL_LEAVES, buildTree, offerIdOf, type LeafDef, type LeafView } from './ui/tree';
 
 const sizing = sizingJson as unknown as PtuSizingFile;
@@ -122,7 +123,7 @@ const filterNote = h('p', { class: 'filter-note', hidden: true });
 
 const funnel = h('section', { class: 'funnel' },
   h('div', { class: 'stage stage-1' },
-    h('div', { class: 'stage-title' }, h('b', {}, '1'), 'Model & region'),
+    stageTitle(1),
     filterNote,
     h('div', { class: 'stage-body' },
       h('label', { class: 'field grow', 'data-key': 'model' }, h('span', { class: 'lbl' }, 'Model'), h('span', { class: 'ctl' }, modelInput), modelList),
@@ -130,7 +131,7 @@ const funnel = h('section', { class: 'funnel' },
       selectField('currency', 'Currency', CURRENCIES.map((c) => [c, c]), () => void loadPrices(), 'Non-USD prices are indicative.'),
     )),
   h('div', { class: 'stage stage-2' },
-    h('div', { class: 'stage-title' }, h('b', {}, '2'), 'Expected peak workload'),
+    stageTitle(2),
     h('div', { class: 'stage-body' },
       h('div', { class: 'field' }, h('span', { class: 'lbl' }, 'Describe workload as'), modeToggle),
       numField('tpm', 'Peak TPM (tokens / min)', { min: 0, step: 1000, hint: 'Input + output tokens per minute.' }),
@@ -141,7 +142,7 @@ const funnel = h('section', { class: 'funnel' },
       numField('cacheRate', 'Prompt cache rate', { min: 0, max: 100, step: 5, suffix: '%', hint: 'Share of input tokens served from cache.' }),
     )),
   h('div', { class: 'stage stage-3' },
-    h('div', { class: 'stage-title' }, h('b', {}, '3'), 'Load profile & terms'),
+    stageTitle(3),
     h('div', { class: 'stage-body' },
       numField('avgToPeak', 'Average load vs. peak', { min: 1, max: 100, step: 5, suffix: '%', hint: 'Pay-as-you-go bills average usage; PTUs are sized for peak.' }),
       numField('hours', 'Hours per month', { min: 1, max: 744, step: 1 }),
@@ -149,7 +150,7 @@ const funnel = h('section', { class: 'funnel' },
       selectField('reservation', 'PTU reservation', [['none', 'None (hourly)'], ['1m', '1 month'], ['1y', '1 year']]),
     )),
   h('div', { class: 'stage stage-4' },
-    h('div', { class: 'stage-title' }, h('b', {}, '4'), 'Negotiated Azure discount'),
+    stageTitle(4),
     h('div', { class: 'stage-body' },
       numField('discount', 'Discount off list price', { min: 0, max: 100, step: 0.5, suffix: '%', hint: 'Applied equally to every deployment type.' }),
     )),
