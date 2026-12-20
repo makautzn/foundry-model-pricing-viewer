@@ -68,6 +68,7 @@ export interface Workload {
 }
 
 export interface CostLine {
+  kind: 'input' | 'cachedInput' | 'output';
   label: string;
   tokensPerMonth: number;
   unitPricePerMillion: number;
@@ -116,6 +117,12 @@ export interface PtuResult {
 const MIN_PER_HOUR = 60;
 const M = 1_000_000;
 
+/** Tokens billed per month by pay-as-you-go: peak TPM × average load × minutes per month. */
+export function monthlyTokens(w: Workload): { input: number; output: number } {
+  const minutes = w.hoursPerMonth * MIN_PER_HOUR;
+  return { input: w.inputTpm * w.avgToPeak * minutes, output: w.outputTpm * w.avgToPeak * minutes };
+}
+
 export function computePayg(model: CatalogModel, offer: Offer, scope: Scope, w: Workload): PaygResult {
   const warnings: string[] = [];
   const empty = (reason: string): PaygResult => ({
@@ -129,24 +136,22 @@ export function computePayg(model: CatalogModel, offer: Offer, scope: Scope, w: 
   if (w.context === 'long' && inPrice.context === 'short') warnings.push('No long-context price published; short-context prices used.');
 
   const cachedPrice = priceFor(model, offer, scope, 'cachedInput', w.context);
-  const minutes = w.hoursPerMonth * MIN_PER_HOUR;
-  const inTok = w.inputTpm * w.avgToPeak * minutes;
-  const outTok = w.outputTpm * w.avgToPeak * minutes;
+  const { input: inTok, output: outTok } = monthlyTokens(w);
   const cachedTok = inTok * w.cacheRate;
   const freshTok = inTok - cachedTok;
 
   const lines: CostLine[] = [];
   const meters: MeterRef[] = [inPrice.meter];
-  lines.push({ label: w.cacheRate > 0 ? 'Input (uncached)' : 'Input', tokensPerMonth: freshTok, unitPricePerMillion: inPrice.pricePerMillion, cost: (freshTok / M) * inPrice.pricePerMillion });
+  lines.push({ kind: 'input', label: w.cacheRate > 0 ? 'Input (uncached)' : 'Input', tokensPerMonth: freshTok, unitPricePerMillion: inPrice.pricePerMillion, cost: (freshTok / M) * inPrice.pricePerMillion });
   if (cachedTok > 0) {
     const cp = cachedPrice?.pricePerMillion ?? inPrice.pricePerMillion;
     if (!cachedPrice) warnings.push('No cached-input price published; cached tokens billed at the full input price.');
     else meters.push(cachedPrice.meter);
-    lines.push({ label: 'Input (cached)', tokensPerMonth: cachedTok, unitPricePerMillion: cp, cost: (cachedTok / M) * cp });
+    lines.push({ kind: 'cachedInput', label: 'Input (cached)', tokensPerMonth: cachedTok, unitPricePerMillion: cp, cost: (cachedTok / M) * cp });
   }
   if (outPrice) {
     meters.push(outPrice.meter);
-    lines.push({ label: 'Output', tokensPerMonth: outTok, unitPricePerMillion: outPrice.pricePerMillion, cost: (outTok / M) * outPrice.pricePerMillion });
+    lines.push({ kind: 'output', label: 'Output', tokensPerMonth: outTok, unitPricePerMillion: outPrice.pricePerMillion, cost: (outTok / M) * outPrice.pricePerMillion });
   }
   const listMonthly = lines.reduce((s, l) => s + l.cost, 0);
   const totalTok = inTok + outTok;

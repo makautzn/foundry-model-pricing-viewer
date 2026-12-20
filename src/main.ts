@@ -2,9 +2,11 @@ import './style.css';
 import sizingJson from './data/ptu-sizing.json';
 import priorityJson from './data/priority-availability.json';
 import { buildCatalog, computePayg, computePtu, findSizing, workloadTpm, type Catalog, type CatalogModel, type Workload } from './lib/pricing';
+import { chartOptions } from './lib/chartData';
 import type { PriorityAvailabilityFile, PtuSizingFile, Scope } from './lib/types';
 import { CURRENCIES, REGIONS, fetchAvailability, fetchPrices, type AvailabilityResponse, type PricesResponse } from './ui/api';
 import { renderBubble } from './ui/bubble';
+import { buildCharts, type ChartTab } from './ui/charts';
 import { clear, h } from './ui/dom';
 import { dateOnly, compactTokens, num } from './ui/format';
 import { stageTitle } from './ui/stageHelp';
@@ -29,11 +31,15 @@ interface State {
   context: 'short' | 'long';
   discount: number; // percent
   reservation: 'none' | '1m' | '1y';
+  chartsOpen: boolean;
+  chartTab: ChartTab;
+  chartScope: Scope;
 }
 
 const DEFAULTS: State = {
   modelKey: 'gpt-5.2', region: 'westeurope', currency: 'USD', mode: 'tpm', tpm: 100_000, inputShare: 80, rpm: 1000,
   promptTokens: 200, responseTokens: 20, cacheRate: 0, avgToPeak: 100, hours: 730, context: 'short', discount: 0, reservation: 'none',
+  chartsOpen: true, chartTab: 'perM', chartScope: 'global',
 };
 
 const STORE_KEY = 'foundry-pricing-viewer.v1';
@@ -174,6 +180,25 @@ function syncFormVisibility() {
 
 const tree = buildTree(showBubble, hideBubble, toggleOffer, toggleLeaf);
 
+/* ---------- charts (full-width row below the deployment types) ---------- */
+
+const charts = buildCharts(
+  { open: state.chartsOpen, tab: state.chartTab, scope: state.chartScope },
+  (c) => {
+    state.chartsOpen = c.open;
+    state.chartTab = c.tab;
+    state.chartScope = c.scope;
+    save();
+  },
+  (id) => tree.highlight(id),
+);
+// Phones: the tree is wider than the screen and scrolls sideways, so the charts move below it at full width.
+const chartsSlot = h('div', { class: 'charts-slot' });
+const phone = matchMedia('(max-width: 859px)');
+const placeCharts = () => (phone.matches ? chartsSlot : tree.dock).append(charts.root);
+phone.addEventListener('change', placeCharts);
+placeCharts();
+
 /* ---------- configuration pane (always visible, right-hand side) ---------- */
 
 const pane = h('aside', { class: 'config-pane', 'aria-label': 'Configuration' },
@@ -200,10 +225,21 @@ function showBubble(id: string, anchor: HTMLElement) {
   const a = anchor.getBoundingClientRect();
   const b = bubble.getBoundingClientRect();
   const margin = 10;
-  let left = a.left + a.width / 2 - b.width / 2;
-  left = Math.max(margin, Math.min(left, window.innerWidth - b.width - margin));
-  let top = a.bottom + margin;
-  if (top + b.height > window.innerHeight - margin) top = Math.max(margin, a.top - b.height - margin);
+  const clampTo = (v: number, min: number, max: number) => Math.max(min, Math.min(v, max));
+  const below = a.bottom + margin;
+  const above = a.top - margin - b.height;
+  let left: number;
+  let top: number;
+  if (below + b.height <= window.innerHeight - margin || above >= margin) {
+    // Below the box, else above it, centred on the box.
+    left = clampTo(a.left + a.width / 2 - b.width / 2, margin, window.innerWidth - b.width - margin);
+    top = below + b.height <= window.innerHeight - margin ? below : above;
+  } else {
+    // Neither fits (tall bubble, box mid-screen): beside the box, so the bubble never covers it.
+    const right = a.right + margin;
+    left = right + b.width <= window.innerWidth - margin ? right : clampTo(a.left - margin - b.width, margin, window.innerWidth - b.width - margin);
+    top = clampTo(a.top + a.height / 2 - b.height / 2, margin, window.innerHeight - b.height - margin);
+  }
   bubble.style.left = `${left}px`;
   bubble.style.top = `${top}px`;
 }
@@ -231,7 +267,7 @@ function compute() {
   hideBubble();
   updateSummary();
   views = new Map();
-  if (!catalog || !currentModel) { tree.update(views, state.currency, 0); return; }
+  if (!catalog || !currentModel) { tree.update(views, state.currency, 0); charts.update(null); return; }
   const w = currentWorkload();
   for (const def of ALL_LEAVES) {
     const result = def.kind === 'ptu'
@@ -239,13 +275,18 @@ function compute() {
       : computePayg(currentModel, def.offer!, def.scope, w);
     views.set(def.id, { result, cheapest: false });
   }
-  // Highlight the cheapest real-time option: Batch is asynchronous, and the Priority leaves under Standard duplicate the Priority offer.
-  const candidates = [...views].filter(([id, v]) => v.result.available && !id.startsWith('standard-priority') && !id.startsWith('batch'));
+  // Highlight the cheapest real-time option (Batch is asynchronous).
+  const candidates = [...views].filter(([id, v]) => v.result.available && !id.startsWith('batch'));
   if (candidates.length > 1) {
     const min = Math.min(...candidates.map(([, v]) => v.result.monthly));
     for (const [, v] of candidates) v.cheapest = v.result.monthly <= min + 1e-9;
   }
   tree.update(views, state.currency, w.discount, w.reservation);
+  const results = new Map([...views].map(([id, v]) => [id, v.result]));
+  charts.update({
+    model: currentModel, workload: w, sizing, ptuRates: catalog.ptuRates, currency: state.currency,
+    options: chartOptions(ALL_LEAVES, results),
+  });
 }
 
 // The sources are always listed, so the header keeps its height (and the tree its position) when the
@@ -517,7 +558,8 @@ app.append(
             diagnostics,
           ),
         )),
-      h('div', { class: 'tree-scroll' }, tree.root)),
+      h('div', { class: 'tree-scroll' }, tree.root),
+      chartsSlot),
     pane,
   ),
 );

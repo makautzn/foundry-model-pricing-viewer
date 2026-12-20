@@ -4,7 +4,7 @@ A local single-page app that shows what a Microsoft Foundry GenAI model costs pe
 
 ```
 Foundry Models
-├─ Standard             → Global · Data Zones · Regional  (+ Priority Processing under Global / Data Zones)
+├─ Standard             → Global · Data Zones · Regional
 ├─ Priority Processing  → Global · Data Zones
 ├─ Provisioned          → Global · Data Zones · Regional
 └─ Batch                → Global · Data Zones
@@ -15,9 +15,19 @@ Only official sources are used: the [Azure Retail Prices REST API](https://learn
 ## Features
 
 - **Full-screen tree** of all deployment types with the monthly price on every leaf. The cheapest real-time option is highlighted; boxes with no published meter are greyed out and dashed. Leaves show the applied discount (for example `/mo · −20%`). With a PTU reservation selected, Provisioned leaves add a line with the term (`1-month res.` / `1-year res.`), or `no res. price` where the Retail API publishes no reservation for that deployment type and the hourly price is used.
+- **Fits the window**: tree, charts and configuration fill the window without page scrolling. Box and font sizes follow the space the tree has, and long prices (tens of millions, yen) shrink to fit their box. Windows narrower than 1,200 px show the configuration below the tree and the page scrolls; on phones the charts also move below the tree.
 - **Offer and deployment-type filter**: click an offer (Standard, Priority Processing, Provisioned, Batch) to clear the current model and region and restrict both dropdowns to what is published for that offer. Click a deployment type (Global, Data Zones, Regional) to narrow further to that offer and deployment type (this also clears model and region). The two lists narrow each other (picking a region shows only its models, picking a model shows only the regions that offer it). Click a deployment type again to release just that level, or the offer again to release everything and restore the previous selection; the lists update each time. Workload and discount stay untouched.
 - **Hover price bubble** per deployment type: token volumes and rates, PTU sizing steps, reservations, list price, negotiated discount, your price, blended price per 1M tokens and the source meters.
-- **Configuration pane** (always visible on the right): model, region, currency, workload as tokens per minute or requests per minute, input share, prompt cache rate, average load vs. peak, hours per month, PTU reservation (hourly / 1 month / 1 year) and the negotiated Azure discount. Changes update the tree immediately. An empty number field counts as 0 (and shows 0 once you leave it).
+- **Configuration pane** (always visible on the right): model, region, currency, workload as tokens per minute or requests per minute, input share, prompt cache rate, average load vs. peak, hours per month, PTU reservation (hourly / 1 month / 1 year) and the negotiated Azure discount. Changes update the tree and the charts immediately. An empty number field counts as 0 (and shows 0 once you leave it).
+- **Charts** in the full-width row below the deployment types, collapsible (open by default), with six tabs. They are drawn to fill the space left below the tree; when that space is wide and short, the caption, legend and note sit beside the chart. They cover every deployment type that is published for the selected model and region, including Batch (marked as asynchronous):
+  - **Per 1M tokens**: your monthly price ÷ the tokens processed a month, so pay-as-you-go and Provisioned compare on the same volume. Green marks the lowest real-time price, as in the tree.
+  - **By load**: monthly cost from 0 to 100 % average load. Pay-as-you-go grows linearly, Provisioned (hourly, 1-month and 1-year) stays flat. Markers show the break-even load against Standard; the note also names PTU pricings that would need more than 100 %.
+  - **By volume**: monthly cost from 1/100 to 100 × your peak TPM, on log scales. Provisioned steps with the model's minimum PTUs and increment. The note shows from which peak each PTU pricing stays below Standard.
+  - **Breakdown**: what each monthly price is made of (input, cached input, output or PTUs). Your discount is shown as a hatched segment, so the whole bar is the list price.
+  - **PTU terms**: hourly vs. 1-month vs. 1-year reservation for the same PTUs, with the saving against hourly. The pricing the tree uses is outlined.
+  - **List prices**: retail input, cached-input and output price per 1M tokens of every pay-as-you-go deployment type, plus the PTU-hour rates.
+
+  **By load** and **By volume** show one deployment type scope at a time (Global, Data Zones or Regional). Hovering (or keyboard-focusing) a bar, line or legend entry shows the exact values and outlines the matching box in the tree. The open state, tab and scope are remembered.
 - **Section tooltips**: hover (or keyboard-focus) the numbered headers 1–4 of the configuration pane to see how that section influences the final price.
 - **Offer tooltips**: hover (or keyboard-focus) an offer box (Standard, Priority Processing, Provisioned, Batch) for a short explanation of the offer (billing, latency, availability, typical use) with links to the official Microsoft Learn documentation. The tooltip stays open while you move the pointer onto it, Tab moves from the offer box into its links, and clicking the box (to filter) closes it so the deployment types below stay clickable.
 - **Light and dark theme**, defaulting to your OS setting and remembered in the browser.
@@ -82,6 +92,7 @@ The script also reports the calculator's unused `gpt-5-priority-area` entry. The
 - **Pay-as-you-go** (Standard, Priority, Batch): `input × (1 − cache) × input price + input × cache × cached-input price + output × output price`. Volume is peak workload × "average load vs. peak" × hours per month (default 730).
 - **Provisioned**: PTUs are sized for peak load with the Learn formulas: `normalized TPM = input × (1 − cache) + ratio × output`, then `PTUs = normalized TPM ÷ input TPM per PTU`, rounded up to the model's increment and minimum. GPT-6 and newer use the normalized-token weights instead. Cost is PTUs × hourly rate × hours, or the 1-month / 1-year reservation price per PTU. The bubble also shows the average-load break-even versus Standard of the same scope.
 - **Negotiated discount** is a flat percentage applied to all pay-as-you-go prices (Standard, Priority Processing, Batch) and to hourly PTU prices. PTU reservations (1 month / 1 year) are shown at list price; if a reservation is not published for a deployment type, the hourly price is used and the discount applies. The Provisioned break-even compares against Standard at your discounted price. It does not replace your EA / MCA price sheet.
+- **Charts** reuse the same engine. **By load** keeps the PTU count sized for your peak and scales only the pay-as-you-go volume. **By volume** scales input and output TPM together (same input share) and re-sizes the PTUs for every point.
 
 Example from the Learn page: GPT-5.2 with 100K TPM, 80 % input and no cache needs 75 PTUs on Data Zones (70.6 rounded up to the increment of 5).
 
@@ -90,8 +101,8 @@ Example from the Learn page: GPT-5.2 with 100K TPM, 80 % input and no cache need
 ```
 server/        retail.mjs (paged Retail Prices fetch, cache, retry), server.mjs (static + /api/prices)
 scripts/       scrape-ptu.mjs (Learn scraper), diagnose-meters.ts
-src/lib/       meterParser.ts (meter names → model/offer/scope/price), pricing.ts (cost engine), types.ts
-src/ui/        tree, bubble, format and DOM helpers, API client
+src/lib/       meterParser.ts (meter names → model/offer/scope/price), pricing.ts (cost engine), chartData.ts (chart series from the engine), types.ts
+src/ui/        tree, bubble, charts (charts.ts, svg.ts), format and DOM helpers, API client
 src/data/      ptu-sizing.json (scraped sizing table), priority-availability.json (scraped priority availability)
 src/main.ts    state, configuration pane, theme, layout
 tests/         pricing.test.ts
@@ -121,6 +132,6 @@ Environment variables read by the server: `PORT`, `HOST`, `CACHE_DIR`, `MIN_REFR
 - The Retail Prices API has no model / offer / scope fields for Foundry Models. They are encoded in abbreviated meter names (for example `5.6 sol ShortCo Inp Std DZ`), which `src/lib/meterParser.ts` decodes. The meter name is decoded rather than the SKU name, because the API publishes some meters under another meter's SKU name (the GPT-6.3 Astra Standard meters carry `61 terra … Flex` SKU names); the SKU name is used only when the meter name does not describe a token price. Models of third-party hosts carry the provider in their name (`Fireworks …`, `Baseten …`), because the same model can be sold by several providers at different prices. Meters it cannot classify are listed under **Notes & data diagnostics**. Fine-tuning, hosting, tool, image, audio and per-page meters are ignored on purpose.
 - PTU rates are per deployment type, not per model; the model only changes the number of PTUs. PTU is shown only for models with published sizing parameters.
 - Prices are retail list prices; non-USD values are indicative. Cache-write tokens are not modeled. Validate PTU counts with a benchmark, as the Learn page recommends.
-- The extra Priority Processing leaves under Standard and the SLA badges follow the graphic. The "US only" badge on the priority Data Zones leaves reflects Microsoft Learn, which documents priority processing for Data Zone Standard (US) deployments only. Actual availability comes from the published meters (greyed out means no meter). Exception: the Retail API lists priority meters in every region, but Microsoft Learn documents priority processing only for specific models in specific Global and Data Zone (US) regions, so the app hides all other priority meters using `src/data/priority-availability.json` (re-scrape with `npm run refresh:priority`).
+- The SLA badges follow the graphic. The graphic's second pair of Priority Processing boxes under Standard Global / Data Zones is left out, because it repeats the Priority Processing offer's Global and Data Zones prices. The "US only" badge on the priority Data Zones leaf reflects Microsoft Learn, which documents priority processing for Data Zone Standard (US) deployments only. Actual availability comes from the published meters (greyed out means no meter). Exception: the Retail API lists priority meters in every region, but Microsoft Learn documents priority processing only for specific models in specific Global and Data Zone (US) regions, so the app hides all other priority meters using `src/data/priority-availability.json` (re-scrape with `npm run refresh:priority`).
 - Batch is asynchronous, so it is never highlighted as cheapest. The Batch Global bubble also shows the Flex tier price where published.
 - The region dropdown is a curated list of common Azure regions.

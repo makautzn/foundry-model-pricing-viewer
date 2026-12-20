@@ -33,10 +33,22 @@
   --note-bg: #20202a;
   --note-text: #d3d3e0;
   --steps-text: #cfcfdb;
-  --pane-w: 340px;
-  /* 10 leaf boxes per row; 250px covers the band title, paddings and gaps; 72px = 40px app padding + 16px gap + slack */
-  --leaf-w: clamp(70px, calc((100vw - var(--pane-w) - 306px) / 10), 150px);
-  --leaf-h: clamp(60px, 11vh, 118px);
+  /* Chart palette: one color per offer, one per token type. */
+  --c-standard: #5ea2ff;
+  --c-priority: #f472b6;
+  --c-provisioned: #a78bfa;
+  --c-batch: #ffa94d;
+  --c-input: #74c0fc;
+  --c-cached: #63e6be;
+  --c-output: #ff8787;
+  --pane-w: clamp(316px, 25vw, 340px);
+  /* Tree geometry: a title column plus 3 + 2 + 3 + 2 boxes. The box width follows the tree's own width (cqw of .tree-scroll). */
+  --title-w: clamp(64px, 5.4vw, 84px);
+  --band-pad: clamp(10px, 1vw, 16px);
+  --col-gap: clamp(12px, 1.2vw, 20px);
+  --leaf-gap: 10px;
+  --leaf-w: clamp(62px, calc((100cqw - var(--title-w) - 2 * var(--band-pad) - 4 * var(--col-gap) - 6 * var(--leaf-gap)) / 10), 150px);
+  --leaf-h: clamp(60px, min(11vh, calc(var(--leaf-w) * 1.2)), 118px);
   --badge-row: clamp(20px, 3.2vh, 28px);
   font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   color-scheme: dark;
@@ -77,13 +89,21 @@
   --note-bg: #efeff6;
   --note-text: #2c2c3c;
   --steps-text: #34344a;
+  --c-standard: #1f6fd1;
+  --c-priority: #c2185b;
+  --c-provisioned: #6741d9;
+  --c-batch: #d9480f;
+  --c-input: #1c7ed6;
+  --c-cached: #0b9a6d;
+  --c-output: #e03131;
   color-scheme: light;
 }
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body { margin: 0; background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.35; overflow: hidden; }
-#app { height: 100vh; padding: 10px 20px 12px; display: flex; flex-direction: column; gap: 6px; }
+/* clip: nothing may push the page sideways (e.g. focusing a partly hidden control). */
+#app { height: 100vh; padding: 10px clamp(12px, 1.1vw, 20px) 12px; display: flex; flex-direction: column; gap: 6px; overflow: clip; }
 #app.loading .tree-wrap { opacity: 0.55; transition: opacity .2s; }
 
 a { color: var(--accent); }
@@ -106,7 +126,7 @@ button.link { background: none; border: 0; padding: 0; color: var(--accent); cur
 .theme-toggle:hover { border-color: var(--accent); }
 
 /* ---------- configuration pane (always visible, right-hand side) ---------- */
-.workspace { flex: 1; min-height: 0; display: flex; gap: 16px; }
+.workspace { flex: 1; min-height: 0; display: flex; gap: clamp(12px, 1.1vw, 16px); }
 .config-pane {
   flex: none; width: var(--pane-w); overflow-y: auto; align-self: stretch;
   background: var(--pane-bg); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px 14px;
@@ -139,8 +159,130 @@ input, select {
 input[type='number'] { font-variant-numeric: tabular-nums; }
 input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; height: 32px; }
-.seg button { flex: 1; background: var(--input-bg); color: var(--muted); border: 0; padding: 0 10px; cursor: pointer; font-size: 12.5px; }
+.seg button { flex: 1; background: var(--input-bg); color: var(--muted); border: 0; padding: 0 6px; cursor: pointer; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .seg button.on { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; }
+
+/* ---------- charts (full-width row below the deployment types; collapsible) ---------- */
+.tree-dock, .charts-slot { display: flex; flex-direction: column; min-width: 0; min-height: 0; container: dock / inline-size; }
+.tree-dock { grid-column: title / end; grid-row: 4; position: relative; z-index: 1; }
+.tree-dock:empty, .charts-slot:empty { display: none; }
+.charts { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-radius: 18px; padding: 8px var(--band-pad) 10px; }
+.charts.open { flex: 1 1 0; min-height: 260px; }
+/* Open: the chevron sits left of the tabs. Collapsed: one full-width bar with the title and the number of deployment types. */
+.charts-head { display: flex; align-items: flex-start; gap: 8px; }
+.charts-toggle {
+  flex: none; display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 9px; margin-left: -4px; background: none; border: 0; border-radius: 8px;
+  color: var(--stage-title); font-weight: 600; cursor: pointer;
+}
+.charts:not(.open) .charts-toggle { flex: 1; }
+.charts-toggle:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.charts-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chev { width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateX(-1px) rotate(-45deg); transition: transform .15s; }
+.charts.open .chev { transform: translateY(-2px) rotate(45deg); }
+.charts.open .charts-label, .charts.open .charts-count { display: none; }
+.charts-count { margin-left: auto; font-size: 11.5px; font-weight: 400; color: var(--muted); }
+.charts:not(.open) .chart-tabs { display: none; }
+.chart-tabs { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+@container dock (min-width: 560px) { .chart-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); max-width: 720px; } }
+.chart-tabs button, .chart-scope button {
+  height: 28px; padding: 0 6px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); background: var(--input-bg);
+  border: 1px solid var(--line); border-radius: 7px; cursor: pointer;
+}
+.chart-tabs button:hover, .chart-scope button:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+.chart-tabs button[aria-selected='true'] { background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; color: #fff; }
+.charts-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; margin-top: 8px; }
+.charts-body[hidden] { display: none; }
+.chart { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.chart-scope { display: flex; gap: 5px; margin-bottom: 8px; max-width: 380px; }
+.chart-scope[hidden] { display: none; }
+.chart-scope button { flex: 1; height: 26px; font-size: 11.5px; }
+.chart-scope button.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 18%, var(--input-bg)); }
+.chart-scope button:disabled { opacity: .45; cursor: default; }
+.chart-caption { margin: 0 0 6px; font-size: 11.5px; line-height: 1.4; color: var(--muted); max-width: 110ch; }
+.chart-caption:empty { display: none; }
+/* The plot takes the height left over by the caption, legend and note; the charts are drawn to fit it. */
+.chart-plot { flex: 1 1 0; min-height: 0; overflow: hidden auto; }
+.chart-plot svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.chart-measure { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; }
+.chart-empty { margin: 0; padding: 18px 6px; text-align: center; color: var(--muted); font-size: 12.5px; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 3px 12px; margin-top: 6px; font-size: 11.5px; color: var(--muted); }
+.chart-legend:empty { display: none; }
+.lg { display: inline-flex; align-items: center; gap: 5px; border-radius: 4px; }
+.lg-link:hover, .lg-link:focus-visible { color: var(--text); }
+.lg-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chart-note { margin-top: 6px; font-size: 11.5px; line-height: 1.4; color: var(--muted); max-width: 130ch; }
+.chart-note:empty { display: none; }
+.chart-note .good { color: var(--good); }
+/* Wide, short panels (set by charts.ts): caption, legend and note move into a column beside the plot, which keeps the full height. */
+.charts.side .chart {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(240px, 24%, 330px); column-gap: 22px;
+  grid-template-rows: auto auto auto auto 1fr; grid-template-areas: 'plot scope' 'plot caption' 'plot legend' 'plot note' 'plot .';
+}
+.charts.side .chart-plot { grid-area: plot; }
+.charts.side .chart-scope { grid-area: scope; }
+.charts.side .chart-caption { grid-area: caption; }
+.charts.side .chart-legend { grid-area: legend; margin-top: 4px; }
+.charts.side .chart-note { grid-area: note; margin-top: 10px; }
+.chart text { font-size: 11px; fill: var(--muted); }
+.chart .bar-label, .chart .bar-value, .chart .bar-head-text { font-size: 12px; fill: var(--text); }
+.chart .bar-label.b, .chart .bar-head-text { font-weight: 650; }
+.chart .bar-value { font-variant-numeric: tabular-nums; }
+.chart tspan.good { fill: var(--good); }
+.chart tspan.warn { fill: var(--warn); }
+.chart tspan.muted { fill: var(--muted); }
+.chart .hit { fill: transparent; }
+.chart .bar-row, .chart .bar-head { outline: none; }
+.chart .bar-row.hot .hit, .chart .bar-head.hot .hit { fill: color-mix(in srgb, var(--accent) 16%, transparent); }
+.chart .bar-row:focus-visible .hit { stroke: var(--accent); stroke-width: 1.5; }
+.chart .bar-outline { fill: none; stroke-width: 1.5; }
+.chart .bar-outline.good { stroke: var(--good); }
+.chart .bar-outline.sel { stroke: var(--text); }
+.chart .grid line { stroke: var(--line); stroke-width: 1; shape-rendering: crispEdges; }
+.chart .marker { stroke: var(--muted); stroke-dasharray: 3 3; }
+.chart .marker-label, .chart .dot-label { fill: var(--text); paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
+.chart .dot { fill: var(--c-provisioned); stroke: var(--panel); stroke-width: 1.5; }
+.chart .series { transition: opacity .12s; }
+.chart .has-hot .series:not(.hot) { opacity: .25; }
+.chart .series.hot .ln { stroke-width: 3; }
+.chart .cross { stroke: var(--muted); stroke-width: 1; }
+.chart .knob { fill: var(--panel); stroke-width: 2; }
+.chart .overlay { fill: transparent; cursor: crosshair; }
+.chart .track { stroke: var(--line); stroke-width: 2; stroke-linecap: round; }
+.chart .mk { stroke: var(--panel); stroke-width: 1; }
+.ln { fill: none; stroke-width: 1.8; stroke-linejoin: round; }
+.ln.bold { stroke-width: 2.8; }
+.sw { flex: none; overflow: visible; }
+.f-standard { fill: var(--c-standard); }
+.f-priority { fill: var(--c-priority); }
+.f-provisioned { fill: var(--c-provisioned); }
+.f-batch { fill: var(--c-batch); }
+.s-standard { stroke: var(--c-standard); }
+.s-priority { stroke: var(--c-priority); }
+.s-provisioned { stroke: var(--c-provisioned); }
+.s-batch { stroke: var(--c-batch); }
+.f-input { fill: var(--c-input); }
+.f-cached { fill: var(--c-cached); }
+.f-output { fill: var(--c-output); }
+.f-term-hourly { fill: var(--c-provisioned); fill-opacity: .45; }
+.f-term-1m { fill: var(--c-provisioned); fill-opacity: .72; }
+.f-term-1y { fill: var(--c-provisioned); }
+.f-discount { fill: url(#chart-hatch); stroke: var(--muted); stroke-width: .6; }
+.hatch-bg { fill: transparent; }
+.hatch-line { stroke: var(--muted); stroke-width: 1.4; }
+.chart-tip {
+  position: fixed; z-index: 55; min-width: 190px; max-width: 290px; padding: 8px 10px; font-size: 12px; line-height: 1.35;
+  background: var(--bubble-bg); color: var(--text); border: 1px solid var(--bubble-border); border-radius: 10px; box-shadow: 0 12px 34px var(--bubble-shadow);
+  pointer-events: none; opacity: 0; visibility: hidden; transition: opacity .1s;
+}
+.chart-tip.show { opacity: 1; visibility: visible; }
+.ct-title { font-weight: 650; margin-bottom: 4px; }
+.ct-row { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
+.ct-row .l { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+.ct-row .v { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ct-row.hot .l, .ct-row.hot .v { color: var(--text); font-weight: 650; }
+.ct-row.sep { border-top: 1px solid var(--line); margin-top: 3px; padding-top: 4px; }
+.ct-row.warn .v { color: var(--warn); }
+.ct-note { margin-top: 5px; color: var(--muted); font-size: 11px; }
 
 /* Short viewports: tighten the configuration pane so it still fits without scrolling. */
 @media (max-height: 820px) {
@@ -152,30 +294,50 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
   .pane-head { margin-bottom: 6px; }
 }
 
-/* ---------- tree (fills the viewport; sizes scale with viewport height/width) ---------- */
-.tree-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+/* ---------- tree (fills the viewport; sizes scale with the tree's width and the viewport height) ---------- */
+.tree-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .tree-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 4px; position: relative; }
 .legend { margin: 0; color: var(--muted); font-size: 11.5px; }
 .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; border: 1.5px solid var(--good); vertical-align: -1px; }
-.tree-scroll { overflow-x: auto; overflow-y: hidden; flex: 1; min-height: 0; }
-.tree { position: relative; min-width: calc(10 * var(--leaf-w) + 250px); height: 100%; display: flex; flex-direction: column; gap: clamp(8px, 1.6vh, 18px); }
+.tree-scroll { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; }
+/*
+ * One grid for the whole tree: a title column and one column per offer (3 + 2 + 3 + 2 boxes). The bands are subgrids,
+ * so every cell lines up from Product down to the bottom row. Band padding counts as extra margin on the edge cells,
+ * which is why the first and last columns include --band-pad.
+ */
+.tree {
+  position: relative; min-height: 100%; min-width: min-content;
+  display: grid;
+  grid-template-columns:
+    [title] calc(var(--title-w) + var(--band-pad))
+    [standard] minmax(calc(3 * var(--leaf-w) + 2 * var(--leaf-gap)), 3fr)
+    [priority] minmax(calc(2 * var(--leaf-w) + var(--leaf-gap)), 2fr)
+    [provisioned] minmax(calc(3 * var(--leaf-w) + 2 * var(--leaf-gap)), 3fr)
+    [batch] minmax(calc(2 * var(--leaf-w) + var(--leaf-gap) + var(--band-pad)), 2fr)
+    [end];
+  grid-template-rows: auto auto auto 1fr;
+  column-gap: var(--col-gap); row-gap: clamp(8px, 1.6vh, 18px);
+}
 .connectors { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 .connectors line { stroke: var(--conn); stroke-width: 1.4; }
-.band { position: relative; z-index: 1; display: flex; background: var(--panel); border-radius: 18px; padding: clamp(8px, 1.6vh, 18px) 16px; }
-.band-product, .band-offer { flex: none; }
-.band-regional, .band-extra { flex: 1 1 0; min-height: 0; }
-.band-offer { border: 2px solid var(--offer-band-border); background: var(--offer-band-bg); margin-bottom: clamp(6px, 1.4vh, 16px); margin-top: clamp(2px, 1vh, 10px); }
-.band-title { width: 84px; flex: none; align-self: center; font-size: clamp(14px, 2vh, 20px); font-weight: 650; }
+.band {
+  grid-column: title / end; position: relative; z-index: 1; display: grid; grid-template-columns: subgrid; align-items: center;
+  background: var(--panel); border-radius: 18px; padding: clamp(8px, 1.6vh, 18px) var(--band-pad);
+}
+.band-product { grid-row: 1; }
+/* An inset ring instead of a border, so the offer band's cells line up exactly with the other bands. */
+.band-offer {
+  grid-row: 2; box-shadow: inset 0 0 0 2px var(--offer-band-border); background: var(--offer-band-bg);
+  margin-bottom: clamp(6px, 1.4vh, 16px); margin-top: clamp(2px, 1vh, 10px);
+}
+.band-regional { grid-row: 3; align-items: start; }
+.band-regional .band-title { align-self: center; }
+.band-title { grid-column: title; min-width: 0; font-size: clamp(14px, min(2vh, 1.35vw), 20px); font-weight: 650; }
 .band-offer .band-title { color: var(--accent); }
-.band-body { flex: 1; display: flex; align-items: center; }
-.band-product .band-body { display: block; }
-.cell { display: flex; justify-content: center; align-items: center; padding: 0 8px; flex: 1 1 0; min-width: 0; }
-.cell.n3 { flex-grow: 3; min-width: calc(3 * var(--leaf-w) + 2 * 10px + 16px); }
-.cell.n2 { flex-grow: 2; min-width: calc(2 * var(--leaf-w) + 10px + 16px); }
-.band-offer .cell, .band-product .cell { align-items: center; }
-.cell-wide { width: 100%; }
-.band-product .cell-wide { justify-content: center; }
-.leaf-cell { display: grid; gap: 10px; justify-content: center; align-items: center; }
+.band-body { display: contents; }
+.cell { display: flex; justify-content: center; align-items: center; min-width: 0; }
+.band-product .cell-wide { grid-column: standard / end; }
+.leaf-cell { display: grid; gap: var(--leaf-gap); justify-content: center; align-items: start; }
 .leaf-cell.n3 { grid-template-columns: repeat(3, var(--leaf-w)); }
 .leaf-cell.n2 { grid-template-columns: repeat(2, var(--leaf-w)); }
 
@@ -208,8 +370,9 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
 .leaf-wrap { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 5px; }
 .leaf-wrap::after { content: ''; display: block; height: var(--badge-row); order: 3; }
 .leaf-wrap:has(.badges)::after { display: none; }
-/* One badge row is reserved for every leaf; a second badge ("US only") hangs below it without moving the leaf. */
-.leaf-wrap .badges { height: var(--badge-row); display: flex; flex-direction: column; align-items: center; gap: 4px; order: 3; }
+/* One badge row is reserved for every leaf; a second badge ("US only") sits below it. The boxes are top-aligned in the
+   band, so the extra row makes the band taller instead of moving the box or hanging out of the band. */
+.leaf-wrap .badges { display: flex; flex-direction: column; align-items: center; gap: 4px; order: 3; }
 .leaf-wrap .badge { height: var(--badge-row); flex-shrink: 0; display: inline-flex; align-items: center; }
 .leaf {
   width: var(--leaf-w); height: var(--leaf-h); padding: 6px 4px; background: var(--leaf-bg); color: var(--leaf-text); border: 1.5px solid var(--leaf-border); border-radius: 12px;
@@ -221,15 +384,24 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
 .leaf.selected { border-color: var(--accent); box-shadow: inset 0 3px 8px rgba(0, 0, 0, .3), 0 0 0 3px var(--accent); transform: translateY(1px); }
 .scope-filtered .leaf:not(.selected) { opacity: .6; }
 .leaf-label { font-size: clamp(11px, min(1.7vh, calc(var(--leaf-w) * 0.14)), 16px); line-height: 1.15; }
-.leaf-price { font-size: clamp(12px, min(2.2vh, calc(var(--leaf-w) * 0.17)), 21px); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.leaf-sub { font-size: clamp(9.5px, min(1.4vh, calc(var(--leaf-w) * 0.115)), 13px); color: var(--muted); white-space: nowrap; position: relative; }
+/* --chars (set by the tree) shrinks long values, e.g. tens of millions or yen, so they stay inside the box. */
+.leaf-price {
+  font-size: max(9px, min(clamp(12px, min(2.2vh, calc(var(--leaf-w) * 0.17)), 21px), calc((var(--leaf-w) - 12px) / (var(--chars, 8) * 0.52))));
+  font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.leaf-sub {
+  font-size: max(8px, min(clamp(9.5px, min(1.4vh, calc(var(--leaf-w) * 0.115)), 13px), calc((var(--leaf-w) - 12px) / (var(--chars, 12) * 0.5))));
+  color: var(--muted); white-space: nowrap; position: relative;
+}
 /* Second line under the sub-label (selected PTU reservation); positioned so the leaf content stays aligned with its neighbours. */
-.leaf-term { position: absolute; top: calc(100% + 1px); left: 50%; transform: translateX(-50%); line-height: 1.1; }
+.leaf-term { position: absolute; top: calc(100% + 1px); left: 50%; transform: translateX(-50%); line-height: 1.1; font-size: min(1em, calc((var(--leaf-w) - 12px) / 6.5)); }
 .leaf-term.warn { color: var(--warn); }
 .leaf.cheapest { border-color: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 22%, transparent); }
 .leaf.cheapest .leaf-price { color: var(--good); }
 .leaf.unavailable { opacity: .45; border-style: dashed; }
 .leaf.unavailable .leaf-price { font-size: 13px; font-weight: 500; color: var(--muted); }
+/* Linked to the hovered chart bar or line; the border keeps its meaning (e.g. green = cheapest). */
+.tree .leaf.linked { box-shadow: 0 0 0 3px var(--accent); transform: translateY(-2px); opacity: 1; }
 .badge { font-size: clamp(10px, 1.4vh, 13px); line-height: 1; padding: 0 6px; border-radius: 6px; border: 1px solid var(--accent-2); color: var(--badge-text); background: var(--badge-bg); white-space: nowrap; }
 
 /* ---------- help tooltips: configuration headers 1-4 (.stage-tip) and offer boxes (.offer-tip) ---------- */
@@ -288,3 +460,21 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
 .notes-body p { margin: 8px 0; }
 .diag summary { cursor: pointer; }
 .diag ul { font-size: 11px; }
+
+/* ---------- narrow windows: the configuration moves below the tree and the page scrolls ---------- */
+@media (max-width: 1199px) {
+  body { overflow: auto; }
+  #app { height: auto; min-height: 100vh; }
+  .workspace { flex-direction: column; }
+  .tree-wrap, .tree-scroll { flex: none; }
+  .tree { min-height: 0; }
+  .tree-dock { height: clamp(360px, 60vh, 520px); }
+  .config-pane { width: auto; overflow: visible; }
+  .funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); align-items: start; }
+}
+/* Phones: the tree is wider than the screen and scrolls sideways, so the charts move below it (see main.ts). */
+@media (max-width: 859px) {
+  .charts-slot { margin-top: 12px; height: clamp(420px, 75vh, 560px); }
+  .status { min-width: 0; justify-content: flex-start; text-align: left; }
+  .status .src { white-space: normal; }
+}

@@ -41,13 +41,7 @@ export const OFFERS: OfferDef[] = [
   { id: 'batch', label: 'Batch', leaves: [leaf('batch', 'payg', 'global', 'batch'), leaf('batch', 'payg', 'datazone', 'batch')] },
 ];
 
-/** Priority Processing deployments shown below Standard Global / Data Zones in the graphic. */
-export const EXTRA_PRIORITY: LeafDef[] = [
-  { id: 'standard-priority-global', label: 'Priority Processing', kind: 'payg', offer: 'priority', scope: 'global', badges: [SLA] },
-  { id: 'standard-priority-datazone', label: 'Priority Processing', kind: 'payg', offer: 'priority', scope: 'datazone', badges: [SLA, US_ONLY] },
-];
-
-export const ALL_LEAVES: LeafDef[] = [...OFFERS.flatMap((o) => o.leaves), ...EXTRA_PRIORITY];
+export const ALL_LEAVES: LeafDef[] = OFFERS.flatMap((o) => o.leaves);
 
 /** The offer box a leaf belongs to (PTU leaves hang below Provisioned). */
 export const offerIdOf = (def: LeafDef): string => (def.kind === 'ptu' ? 'provisioned' : def.offer!);
@@ -65,6 +59,10 @@ export interface TreeHandle {
   setSelectedOffer(id: string | null): void;
   /** Marks the deployment-type boxes (Global / Data Zones / Regional) of the filtered offer as pressed. */
   setSelectedScope(offer: string | null, scope: Scope | null): void;
+  /** Marks one deployment-type box as linked to the hovered chart element, or none with null. */
+  highlight(id: string | null): void;
+  /** The full-width bottom row below the deployment types; the charts are placed here. */
+  dock: HTMLElement;
   redraw(): void;
 }
 
@@ -115,8 +113,7 @@ export function buildTree(
   });
   const offerCells = OFFERS.map((o, i) => h('div', { class: `cell n${o.leaves.length}` }, offerBoxes[i]));
   const leafCells = OFFERS.map((o) => h('div', { class: `cell leaf-cell n${o.leaves.length}` }, ...o.leaves.map(makeLeaf)));
-  const extraWraps = EXTRA_PRIORITY.map(makeLeaf);
-  const extraCells = OFFERS.map((o) => h('div', { class: `cell leaf-cell n${o.leaves.length}` }, ...(o.id === 'standard' ? extraWraps : [])));
+  const dock = h('div', { class: 'tree-dock' });
 
   const band = (title: string, cls: string, ...cells: HTMLElement[]) =>
     h('div', { class: `band ${cls}` }, h('div', { class: 'band-title' }, title), h('div', { class: 'band-body' }, ...cells));
@@ -130,7 +127,7 @@ export function buildTree(
     band('Product', 'band-product', h('div', { class: 'cell cell-wide' }, productBox)),
     band('Offer', 'band-offer', ...offerCells),
     band('Regional', 'band-regional', ...leafCells),
-    band('', 'band-extra', ...extraCells),
+    dock,
   );
 
   const line = (x1: number, y1: number, x2: number, y2: number) => {
@@ -160,8 +157,6 @@ export function buildTree(
     };
     fan(productBox, offerBoxes);
     OFFERS.forEach((o, i) => fan(offerBoxes[i], o.leaves.map((l) => leafEls.get(l.id)!)));
-    fan(leafEls.get('standard-global')!, [leafEls.get('standard-priority-global')!]);
-    fan(leafEls.get('standard-datazone')!, [leafEls.get('standard-priority-datazone')!]);
   }
 
   function update(views: Map<string, LeafView>, currency: string, discount: number, reservation: Workload['reservation'] = 'none') {
@@ -175,27 +170,30 @@ export function buildTree(
         el.classList.remove('unavailable', 'cheapest');
         price.textContent = '–';
         sub.textContent = '';
-        continue;
-      }
-      el.classList.toggle('unavailable', !v || !v.result.available);
-      el.classList.toggle('cheapest', !!v?.cheapest);
-      if (!v || !v.result.available) {
-        price.textContent = 'n/a';
-        sub.textContent = 'not available';
-        continue;
-      }
-      price.textContent = `${money(v.result.monthly, currency)}`;
-      // PTU reservations are billed at list price, so only pay-as-you-go and hourly PTU leaves show the discount.
-      if (v.result.kind === 'ptu') {
-        const r = v.result;
-        sub.textContent = `${num(r.ptus, 0)} PTU · ${discount > 0 && r.selectedPricing === 'hourly' ? `−${num(discount * 100, 1)}%` : '/mo'}`;
-        // A selected reservation is named on a second line; where none is published, the hourly price is used instead.
-        if (reservation !== 'none') {
-          const applied = r.selectedPricing !== 'hourly';
-          sub.append(h('span', { class: applied ? 'leaf-term' : 'leaf-term warn' },
-            applied ? (r.selectedPricing === '1m' ? '1-month res.' : '1-year res.') : 'no res. price'));
+      } else {
+        el.classList.toggle('unavailable', !v || !v.result.available);
+        el.classList.toggle('cheapest', !!v?.cheapest);
+        if (!v || !v.result.available) {
+          price.textContent = 'n/a';
+          sub.textContent = 'not available';
+        } else {
+          price.textContent = `${money(v.result.monthly, currency)}`;
+          // PTU reservations are billed at list price, so only pay-as-you-go and hourly PTU leaves show the discount.
+          if (v.result.kind === 'ptu') {
+            const r = v.result;
+            sub.textContent = `${num(r.ptus, 0)} PTU · ${discount > 0 && r.selectedPricing === 'hourly' ? `−${num(discount * 100, 1)}%` : '/mo'}`;
+            // A selected reservation is named on a second line; where none is published, the hourly price is used instead.
+            if (reservation !== 'none') {
+              const applied = r.selectedPricing !== 'hourly';
+              sub.append(h('span', { class: applied ? 'leaf-term' : 'leaf-term warn' },
+                applied ? (r.selectedPricing === '1m' ? '1-month res.' : '1-year res.') : 'no res. price'));
+            }
+          } else sub.textContent = discount > 0 ? `/mo · −${num(discount * 100, 1)}%` : '/mo';
         }
-      } else sub.textContent = discount > 0 ? `/mo · −${num(discount * 100, 1)}%` : '/mo';
+      }
+      // The character count lets long values (tens of millions, or yen) shrink to fit the box instead of overflowing it.
+      price.style.setProperty('--chars', String(Math.max(1, price.textContent?.length ?? 0)));
+      sub.style.setProperty('--chars', String(Math.max(1, sub.firstChild?.textContent?.length ?? 0)));
     }
     requestAnimationFrame(redraw);
   }
@@ -218,5 +216,11 @@ export function buildTree(
     }
     root.classList.toggle('scope-filtered', offer !== null && scope !== null);
   }
-  return { root, update, redraw, setSelectedOffer, setSelectedScope, setSummary: (t) => { summaryEl.textContent = t; requestAnimationFrame(redraw); } };
+  let linked: HTMLElement | null = null;
+  function highlight(id: string | null) {
+    linked?.classList.remove('linked');
+    linked = id ? leafEls.get(id) ?? null : null;
+    linked?.classList.add('linked');
+  }
+  return { root, dock, update, redraw, setSelectedOffer, setSelectedScope, highlight, setSummary: (t) => { summaryEl.textContent = t; requestAnimationFrame(redraw); } };
 }

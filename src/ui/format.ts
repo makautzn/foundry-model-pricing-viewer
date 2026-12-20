@@ -24,6 +24,18 @@ export function compactTokens(v: number): string {
   return num(v);
 }
 
+/** Short money for chart axes, with the same K / M / B suffixes as compactTokens: 2,5 $, 950 $, 18,4K $, 1,2M $. */
+export function compactMoney(v: number, currency: string): string {
+  const abs = Math.abs(v);
+  const [div, suffix] = abs >= 1e9 ? [1e9, 'B'] : abs >= 1e6 ? [1e6, 'M'] : abs >= 1e3 ? [1e3, 'K'] : [1, ''];
+  const scaled = v / div;
+  const digits = suffix ? (Math.abs(scaled) < 10 ? 1 : 0) : abs < 10 ? 2 : abs < 100 ? 1 : 0;
+  const parts = new Intl.NumberFormat(LOCALE, { style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: digits }).formatToParts(scaled);
+  let last = -1;
+  parts.forEach((p, i) => { if (p.type === 'integer' || p.type === 'fraction') last = i; });
+  return parts.map((p, i) => (i === last ? p.value + suffix : p.value)).join('');
+}
+
 export function pct(v: number, digits = 0): string {
   return `${num(v * 100, digits)}%`;
 }

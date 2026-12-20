@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import {
+  chartOptions, costBreakdown, costVsLoad, costVsVolume, listUnitPrices, pricePerMillion, ptuTerms, type ChartInput, type ChartOptionDef,
+} from '../src/lib/chartData';
 import { decodeSku, modelIdentity, parseRetailItems } from '../src/lib/meterParser';
 import {
-  buildCatalog, computePayg, computePtu, findSizing, priceFor, ptuRequirement, roundPtus, workloadTpm, type Workload,
+  buildCatalog, computePayg, computePtu, findSizing, priceFor, ptuRequirement, roundPtus, workloadTpm, type PaygResult, type PtuResult, type Workload,
 } from '../src/lib/pricing';
 import type { ModelSizing, PriorityAvailabilityFile, PtuSizingFile, RetailItem } from '../src/lib/types';
 import sizingJson from '../src/data/ptu-sizing.json';
@@ -171,5 +174,126 @@ describe('costs', () => {
   it('explains why PTU is unavailable when there is no sizing', () => {
     const other = buildCatalog([item('Zzz Inp Gl', 1, '1M', { productName: 'Azure Kimi' })]).models[0];
     expect(computePtu(other, 'global', baseWorkload, sizingFile, catalog.ptuRates).available).toBe(false);
+  });
+});
+
+describe('chart data', () => {
+  const catalog = buildCatalog([
+    item('5 Inp Gl', 1.25), item('5 Opt Gl', 10), item('5 cd Inp Gl', 0.125),
+    item('GPT 5 Batch Inp Glbl', 0.625), item('GPT 5 Batch outpt Glbl', 5),
+    item('Provisioned Managed Global', 1, '1/Hour', { productName: 'Azure OpenAI' }),
+    item('Provisioned Managed Global', 260, '1/Hour', { type: 'Reservation', reservationTerm: '1 Month' }),
+    item('Provisioned Managed Global', 2652, '1/Hour', { type: 'Reservation', reservationTerm: '1 Year' }),
+  ]);
+  const model = catalog.byKey.get('gpt-5')!;
+  const defs: ChartOptionDef[] = [
+    { id: 'standard-global', kind: 'payg', offer: 'standard', scope: 'global' },
+    { id: 'standard-regional', kind: 'payg', offer: 'standard', scope: 'regional' },
+    { id: 'provisioned-global', kind: 'ptu', scope: 'global' },
+    { id: 'batch-global', kind: 'payg', offer: 'batch', scope: 'global' },
+  ];
+  const chartInput = (w: Workload): ChartInput => {
+    const results = new Map(defs.map((d) => [d.id, d.kind === 'ptu'
+      ? computePtu(model, d.scope, w, sizingFile, catalog.ptuRates)
+      : computePayg(model, d.offer!, d.scope, w)]));
+    return { model, workload: w, sizing: sizingFile, ptuRates: catalog.ptuRates, options: chartOptions(defs, results) };
+  };
+  // 200K input + 20K output TPM, always on: 80 PTU; Standard list 19.710 $, Batch list 9.855 $, PTU 1 year 80 × 2.652 $ ÷ 12.
+  const w: Workload = { ...baseWorkload, discount: 0.2, reservation: '1y' };
+
+  it('ranks your price per 1M tokens on the same token volume for every option', () => {
+    const input = chartInput(w);
+    expect(input.options.map((o) => o.id)).toEqual(['standard-global', 'provisioned-global', 'batch-global']); // Regional is not published
+    const { tokensPerMonth, rows } = pricePerMillion(input);
+    expect(tokensPerMonth).toBe(220_000 * 730 * 60);
+    expect(rows.map((r) => r.option.id)).toEqual(['batch-global', 'standard-global', 'provisioned-global']);
+    const std = input.options[0].result as PaygResult;
+    expect(rows[1].perMillion).toBeCloseTo(std.effectivePerMillionTokens!, 9);
+    expect(rows[2].perMillion).toBeCloseTo((80 * 221) / (tokensPerMonth / 1e6), 9);
+    // Batch is asynchronous, so Standard is the cheapest real-time option, as in the tree.
+    expect(rows.map((r) => r.cheapest)).toEqual([false, true, false]);
+    expect(pricePerMillion(chartInput({ ...w, avgToPeak: 0 })).rows).toEqual([]);
+  });
+
+  it('draws pay-as-you-go linear in the average load and Provisioned flat, with the break-even the bubble shows', () => {
+    const input = chartInput(w);
+    const load = costVsLoad(input, 'global');
+    expect(load.lines.map((l) => l.key)).toEqual(['standard-global', 'provisioned-global:hourly', 'provisioned-global:1m', 'provisioned-global:1y', 'batch-global']);
+    const std = load.lines[0];
+    expect(std.base + std.slope * 0.5).toBeCloseTo(computePayg(model, 'standard', 'global', { ...w, avgToPeak: 0.5 }).monthly, 6);
+    expect(load.lines.slice(1, 4).map((l) => [l.base, l.slope, l.selected])).toEqual([
+      [expect.closeTo(80 * 730 * 0.8, 6), 0, false], [80 * 260, 0, false], [80 * 221, 0, true],
+    ]);
+    const ptu = input.options[1].result as PtuResult;
+    expect(load.breakEvens.find((b) => b.pricing === '1y')!.load).toBeCloseTo(ptu.breakEvenAvgToPeak!, 9);
+    expect(load.maxMonthly).toBeCloseTo(80 * 730 * 0.8, 6);
+  });
+
+  it('steps Provisioned with the minimum deployment and increment as the peak volume grows', () => {
+    const chart = costVsVolume(chartInput({ ...w, discount: 0 }), 'global', 120)!;
+    expect(chart.minTpm).toBeCloseTo(2_200);
+    expect(chart.maxTpm).toBeCloseTo(22_000_000);
+    const std = chart.lines.find((l) => l.key === 'standard-global')!;
+    for (const p of std.points) expect(p.monthly / p.tpm).toBeCloseTo(19_710 / 220_000, 9);
+    const hourly = chart.lines.find((l) => l.key === 'provisioned-global:hourly')!;
+    expect(hourly.points[0].ptus).toBe(15);
+    for (const p of hourly.points) {
+      expect(p.ptus! % 5).toBe(0);
+      expect(p.monthly).toBeCloseTo(p.ptus! * 730, 6);
+    }
+    // 1-year PTU costs less per TPM than Standard at scale, so it stays cheaper from some volume on.
+    const yearly = chart.lines.find((l) => l.key === 'provisioned-global:1y')!;
+    const cross = chart.crossings.find((c) => c.pricing === '1y')!;
+    const i = yearly.points.findIndex((p) => p.tpm === cross.tpm);
+    expect(yearly.points.slice(i).every((p, j) => p.monthly <= std.points[i + j].monthly)).toBe(true);
+    expect(yearly.points[i - 1].monthly).toBeGreaterThan(std.points[i - 1].monthly);
+    expect(costVsVolume(chartInput({ ...w, inputTpm: 0, outputTpm: 0 }), 'global')).toBeNull();
+    // With an odd sample count the middle sample is the current peak, so hovering "now" shows what the tree shows.
+    const ptuNow = chartInput(w).options[1].result as PtuResult;
+    const odd = costVsVolume(chartInput(w), 'global', 121)!;
+    expect(odd.lines.find((l) => l.key === 'provisioned-global:1y')!.points[60]).toEqual({ tpm: 220_000, ptus: ptuNow.ptus, monthly: ptuNow.monthly });
+  });
+
+  it('splits prices into token types and discount, compares PTU terms and lists unit prices', () => {
+    const hourlyInput = chartInput({ ...w, cacheRate: 0.5, reservation: 'none' });
+    for (const row of costBreakdown(hourlyInput)) {
+      const parts = row.segments.reduce((s, x) => s + x.value, 0);
+      expect(parts).toBeCloseTo(row.monthly, 6);
+      expect(parts + row.discount).toBeCloseTo(row.list, 6);
+      expect(row.discount).toBeCloseTo(row.list * 0.2, 6); // hourly PTU gets the discount too
+    }
+    expect(costBreakdown(hourlyInput)[0].segments.map((s) => s.kind)).toEqual(['input', 'cachedInput', 'output']);
+    const reserved = costBreakdown(chartInput(w)).find((r) => r.option.offer === 'provisioned')!;
+    expect(reserved.discount).toBe(0); // reservations stay at list price
+
+    const [terms] = ptuTerms(chartInput(w));
+    expect(terms.ptus).toBe(80);
+    expect(terms.terms.map((t) => t.savings)).toEqual([null, expect.closeTo(1 - 20_800 / 46_720, 9), expect.closeTo(1 - 17_680 / 46_720, 9)]);
+    expect(terms.terms.map((t) => t.selected)).toEqual([false, false, true]);
+
+    expect(listUnitPrices(chartInput(w)).map((r) => [r.option.id, r.input, r.cachedInput, r.output])).toEqual([
+      ['standard-global', 1.25, 0.125, 10],
+      ['batch-global', 0.625, null, 5],
+    ]);
+  });
+
+  it('marks a reservation that is not published and leaves it out of the volume chart', () => {
+    const noMonth = buildCatalog([
+      item('5 Inp Gl', 1.25), item('5 Opt Gl', 10),
+      item('Provisioned Managed Global', 1, '1/Hour', { productName: 'Azure OpenAI' }),
+      item('Provisioned Managed Global', 2652, '1/Hour', { type: 'Reservation', reservationTerm: '1 Year' }),
+    ]);
+    const m = noMonth.byKey.get('gpt-5')!;
+    const wm: Workload = { ...w, reservation: '1m' };
+    const results = new Map<string, PaygResult | PtuResult>([
+      ['standard-global', computePayg(m, 'standard', 'global', wm)],
+      ['provisioned-global', computePtu(m, 'global', wm, sizingFile, noMonth.ptuRates)],
+    ]);
+    const input: ChartInput = { model: m, workload: wm, sizing: sizingFile, ptuRates: noMonth.ptuRates, options: chartOptions(defs, results) };
+    // [pricing, published, has a saving, selected]: the tree falls back to hourly, so the chart outlines hourly.
+    expect(ptuTerms(input)[0].terms.map((t) => [t.pricing, t.monthly !== null, t.savings !== null, t.selected])).toEqual([
+      ['hourly', true, false, true], ['1m', false, false, false], ['1y', true, true, false],
+    ]);
+    expect(costVsVolume(input, 'global', 21)!.lines.map((l) => l.key)).toEqual(['standard-global', 'provisioned-global:hourly', 'provisioned-global:1y']);
   });
 });
