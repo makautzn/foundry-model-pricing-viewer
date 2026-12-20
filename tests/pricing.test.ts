@@ -38,6 +38,16 @@ describe('meter name decoding', () => {
     expect(modelIdentity('Azure OpenAI GPT5', ['5', 'mini'])?.key).toBe('gpt-5-mini');
     expect(modelIdentity('Azure OpenAI', ['gpt', '4.1', 'mini'])?.key).toBe('gpt-4.1-mini');
     expect(modelIdentity('Azure Grok Models', ['4.7'])?.name).toBe('Grok 4.7');
+    expect(modelIdentity('Azure Baseten Models', ['Kimi', 'K3.1', 'Pro'])?.name).toBe('Baseten Kimi K3.1 Pro');
+    expect(modelIdentity('Azure Fireworks Models', ['FW', 'Kimi', 'K3.1', 'Pro', 'USA'])?.key).toBe('fireworks-kimi-k3.1-pro-us');
+  });
+
+  it('decodes the meter name, because the API reuses SKU names of other meters', () => {
+    const astra = item('61 terra ShortCo Inp Flex Gl', 8, '1M', { productName: 'Azure OpenAI GPT6', meterName: '6.3 astra ShortCo Inp Std Gl 1M Tokens' });
+    expect(parseRetailItems([astra]).prices[0]).toMatchObject({ modelKey: 'gpt-6.3-astra', offer: 'standard', scope: 'global', direction: 'input' });
+    // A meter name without the model falls back to the SKU name.
+    const mai = item('Cyber-2-Flash Input glbl', 1, '1M', { productName: 'MAI Models', meterName: '- 1M Tokens' });
+    expect(parseRetailItems([mai]).prices[0]).toMatchObject({ modelKey: 'mai-cyber-2-flash', scope: 'global', direction: 'input' });
   });
 
   it('only keeps priority meters where Microsoft Learn lists the model in that region and deployment type', () => {

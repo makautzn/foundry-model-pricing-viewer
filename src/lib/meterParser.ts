@@ -13,7 +13,7 @@ import type {
 
 /**
  * The Retail Prices API has no structured model / offer / region-scope fields for Foundry Models.
- * Everything is encoded in abbreviated SKU names such as "5.6 sol ShortCo Inp Std DZ" or "4.1 mini pp Opt Gl".
+ * Everything is encoded in abbreviated meter and SKU names such as "5.6 sol ShortCo Inp Std DZ" or "4.1 mini pp Opt Gl".
  * This module decodes those names into normalized price records.
  */
 
@@ -130,6 +130,19 @@ export function decodeSku(skuName: string): Decoded {
   return { modelTokens: leftover, offer, scope, direction, context, excluded };
 }
 
+/**
+ * The meter name describes the meter itself; the SKU name can belong to another meter. The Retail API publishes
+ * some new meters under a reused SKU name, e.g. the GPT-6.3 Astra Standard meter "6.3 astra ShortCo Inp Std Gl
+ * 1M Tokens" has the SKU name "61 terra ShortCo Inp Flex Gl" and Fireworks meters have SKU names like
+ * "Fireworks Model bd". So the meter name is decoded first, and the SKU name only when the meter name does not
+ * describe a token price on its own (e.g. "- 1M Tokens").
+ */
+export function decodeMeter(item: Pick<RetailItem, 'meterName' | 'skuName'>): Decoded {
+  const fromMeter = decodeSku(item.meterName);
+  if (fromMeter.excluded || (fromMeter.modelTokens.length > 0 && fromMeter.direction && fromMeter.scope)) return fromMeter;
+  return decodeSku(item.skuName);
+}
+
 const OPENAI_NUMERIC_PRODUCTS = new Set(['Azure OpenAI GPT5', 'Azure OpenAI GPT6', 'Azure OpenAI PP FT GPT4s']);
 
 /** Returns display name + stable lower-case key for a model, or null if the tokens do not describe a model. */
@@ -142,6 +155,8 @@ export function modelIdentity(productName: string, tokensIn: string[]): { key: s
     const m = /^(\d)(\d)?(luna|sol|terra|astra)$/i.exec(t);
     if (m) return [m[2] ? `${m[1]}.${m[2]}` : m[1], m[3]];
     if (/^[56]\d$/.test(t) && (idx === 0 || tokens[idx - 1].toLowerCase() === 'gpt')) return [`${t[0]}.${t[1]}`];
+    // US data zone meters are written "US DZ" and "USA DZ"; keep one spelling so they share a model.
+    if (/^usa$/i.test(t)) return ['US'];
     return [t];
   });
   if (tokens[0].toLowerCase() === 'fw') tokens[0] = 'Fireworks';
@@ -154,6 +169,13 @@ export function modelIdentity(productName: string, tokensIn: string[]): { key: s
   else if (productName === 'Azure Mistral Models' && ['large', 'medium', 'small'].includes(first)) tokens.unshift('Mistral');
   else if (productName === 'Azure Kimi' && /^k\d/.test(first)) tokens.unshift('Kimi');
   else if (productName === 'MAI Models' && first !== 'mai') tokens.unshift('MAI');
+  else if (productName === 'Azure Baseten Models') {
+    // Baseten hosts models that other providers sell too (e.g. Kimi K3.1 Pro on Fireworks) at other prices,
+    // so the provider is part of the name, as "FW" meters become "Fireworks …".
+    if (/^(v\d|r\d)/.test(first)) tokens.unshift('DeepSeek');
+    else if (first === 'ds') tokens[0] = 'DeepSeek';
+    tokens.unshift('Baseten');
+  }
 
   if (tokens[0].toLowerCase() === 'gpt') dashed = true;
   const name = tokens.join(dashed ? '-' : ' ');
@@ -209,7 +231,7 @@ export function parseRetailItems(items: RetailItem[], priority?: PriorityAvailab
     const factor = unitFactor(item.unitOfMeasure);
     if (factor === null) { skipped++; continue; }
 
-    const d = decodeSku(item.skuName);
+    const d = decodeMeter(item);
     if (d.excluded) { skipped++; continue; }
     if (!d.direction || !d.scope) {
       unmatched.push({ skuName: item.skuName, productName: item.productName, reason: !d.direction ? 'no token direction' : 'no deployment scope' });

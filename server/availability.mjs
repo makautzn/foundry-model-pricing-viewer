@@ -6,7 +6,7 @@ import { parseRetailItems } from '../src/lib/meterParser.ts';
 
 const FILE = `${CACHE_DIR}availability.json`;
 const PRIORITY_FILE = new URL('../src/data/priority-availability.json', import.meta.url);
-const VERSION = 4;
+const VERSION = 5;
 let inflight = null;
 
 async function loadPriority() {
