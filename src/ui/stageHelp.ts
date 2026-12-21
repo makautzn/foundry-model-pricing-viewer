@@ -26,7 +26,8 @@ const STAGE_HELP: Record<StageId, StageHelp> = {
     items: [
       { term: 'Peak TPM or RPM', text: 'the busiest minute of your workload. Pay-as-you-go cost scales with it, and Provisioned capacity is sized on it.' },
       { term: 'Input share, prompt and response size', text: 'split the peak into input and output tokens. Output usually costs more per token and weighs more in PTU sizing.' },
-      { term: 'Prompt cache rate', text: 'share of input tokens served from cache. They are billed at the cached-input rate and count less (or not at all) toward PTU sizing.' },
+      { term: 'Prompt cache rate', text: 'share of input tokens served from cache (cache reads). They are billed at the cached-input rate and count less (or not at all) toward PTU sizing.' },
+      { term: 'Cache writes and retention', text: 'GPT-6 and newer only: share of input tokens written to the prompt cache, for example at a cache breakpoint. They are billed at the cache-write price (30-minute or 12-hour retention) and weigh 1.25× or 2.5× an input token in PTU sizing (twice that for long context). Reads and writes together are capped at 100 % of input.' },
     ],
   },
   3: {

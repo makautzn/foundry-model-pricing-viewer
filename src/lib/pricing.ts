@@ -7,6 +7,8 @@ export interface CatalogModel {
   key: string;
   name: string;
   hasLongContext: boolean;
+  /** Publishes cache-write prices (GPT-6 and newer), so cache writes are billed and sized separately. */
+  hasCacheWrites: boolean;
   offers: Set<Offer>;
   prices: TokenPrice[];
 }
@@ -24,10 +26,11 @@ export function buildCatalog(items: RetailItem[], priority?: PriorityAvailabilit
   const byKey = new Map<string, CatalogModel>();
   for (const p of parsed.prices) {
     let m = byKey.get(p.modelKey);
-    if (!m) byKey.set(p.modelKey, (m = { key: p.modelKey, name: p.modelName, hasLongContext: false, offers: new Set(), prices: [] }));
+    if (!m) byKey.set(p.modelKey, (m = { key: p.modelKey, name: p.modelName, hasLongContext: false, hasCacheWrites: false, offers: new Set(), prices: [] }));
     m.prices.push(p);
     m.offers.add(p.offer);
     if (p.context === 'long') m.hasLongContext = true;
+    if (p.direction === 'cacheWrite30m' || p.direction === 'cacheWrite12h') m.hasCacheWrites = true;
   }
   // A model needs at least an input price to be priceable.
   const models = [...byKey.values()]
@@ -53,11 +56,17 @@ export function findSizing(modelKey: string, sizing: PtuSizingFile): ModelSizing
   return undefined;
 }
 
+export type CacheTtl = '30m' | '12h';
+
 export interface Workload {
   inputTpm: number;
   outputTpm: number;
   /** Share of input tokens served from the prompt cache, 0..1. */
   cacheRate: number;
+  /** Share of input tokens written to the prompt cache, 0..1 (GPT-6 and newer bill and size these separately). */
+  cacheWriteRate: number;
+  /** Retention of the cache writes: 30 minutes or 12 hours (priced and weighted differently). */
+  cacheTtl: CacheTtl;
   /** Average load as a share of the peak load, 0..1 (affects pay-as-you-go cost, not PTU sizing). */
   avgToPeak: number;
   hoursPerMonth: number;
@@ -68,7 +77,7 @@ export interface Workload {
 }
 
 export interface CostLine {
-  kind: 'input' | 'cachedInput' | 'output';
+  kind: 'input' | 'cachedInput' | 'cacheWrite' | 'output';
   label: string;
   tokensPerMonth: number;
   unitPricePerMillion: number;
@@ -123,6 +132,25 @@ export function monthlyTokens(w: Workload): { input: number; output: number } {
   return { input: w.inputTpm * w.avgToPeak * minutes, output: w.outputTpm * w.avgToPeak * minutes };
 }
 
+export const TTL_NAME: Record<CacheTtl, string> = { '30m': '30 min', '12h': '12 h' };
+const pctText = (v: number) => `${(v * 100).toLocaleString('de-DE', { maximumFractionDigits: 1 })}%`;
+
+/**
+ * Splits the input tokens into cache reads, cache writes and the rest (shares of 0..1). Each token counts in one
+ * category only, so the writes are capped at what the reads leave over.
+ */
+export function inputShares(w: Workload): { cached: number; written: number; fresh: number; warning?: string } {
+  const cached = Math.min(1, Math.max(0, w.cacheRate));
+  const wanted = Math.min(1, Math.max(0, w.cacheWriteRate));
+  const written = Math.min(wanted, 1 - cached);
+  return {
+    cached,
+    written,
+    fresh: Math.max(0, 1 - cached - written),
+    warning: written < wanted - 1e-9 ? `Cache reads and writes exceed 100% of input; cache writes counted as ${pctText(written)}.` : undefined,
+  };
+}
+
 export function computePayg(model: CatalogModel, offer: Offer, scope: Scope, w: Workload): PaygResult {
   const warnings: string[] = [];
   const empty = (reason: string): PaygResult => ({
@@ -137,17 +165,28 @@ export function computePayg(model: CatalogModel, offer: Offer, scope: Scope, w: 
 
   const cachedPrice = priceFor(model, offer, scope, 'cachedInput', w.context);
   const { input: inTok, output: outTok } = monthlyTokens(w);
-  const cachedTok = inTok * w.cacheRate;
-  const freshTok = inTok - cachedTok;
+  const share = inputShares(w);
+  if (share.warning) warnings.push(share.warning);
+  const cachedTok = inTok * share.cached;
+  const writeTok = inTok * share.written;
+  const freshTok = inTok * share.fresh;
 
   const lines: CostLine[] = [];
   const meters: MeterRef[] = [inPrice.meter];
-  lines.push({ kind: 'input', label: w.cacheRate > 0 ? 'Input (uncached)' : 'Input', tokensPerMonth: freshTok, unitPricePerMillion: inPrice.pricePerMillion, cost: (freshTok / M) * inPrice.pricePerMillion });
+  const split = share.cached > 0 || share.written > 0;
+  lines.push({ kind: 'input', label: split ? 'Input (uncached)' : 'Input', tokensPerMonth: freshTok, unitPricePerMillion: inPrice.pricePerMillion, cost: (freshTok / M) * inPrice.pricePerMillion });
   if (cachedTok > 0) {
     const cp = cachedPrice?.pricePerMillion ?? inPrice.pricePerMillion;
     if (!cachedPrice) warnings.push('No cached-input price published; cached tokens billed at the full input price.');
     else meters.push(cachedPrice.meter);
     lines.push({ kind: 'cachedInput', label: 'Input (cached)', tokensPerMonth: cachedTok, unitPricePerMillion: cp, cost: (cachedTok / M) * cp });
+  }
+  if (writeTok > 0) {
+    const writePrice = priceFor(model, offer, scope, w.cacheTtl === '12h' ? 'cacheWrite12h' : 'cacheWrite30m', w.context);
+    const wp = writePrice?.pricePerMillion ?? inPrice.pricePerMillion;
+    if (!writePrice) warnings.push(`No ${TTL_NAME[w.cacheTtl]} cache-write price published; cache writes billed at the input price.`);
+    else meters.push(writePrice.meter);
+    lines.push({ kind: 'cacheWrite', label: `Cache writes (${TTL_NAME[w.cacheTtl]})`, tokensPerMonth: writeTok, unitPricePerMillion: wp, cost: (writeTok / M) * wp });
   }
   if (outPrice) {
     meters.push(outPrice.meter);
@@ -178,15 +217,20 @@ export function ptuRequirement(sizing: ModelSizing, w: Workload): { normalizedTp
     const long = w.context === 'long';
     const wIn = long ? wt.longInput : wt.shortInput;
     const wCd = long ? wt.longCachedInput : wt.shortCachedInput;
+    const wWr = w.cacheTtl === '12h' ? (long ? wt.longCacheWrite12h : wt.shortCacheWrite12h) : (long ? wt.longCacheWrite30m : wt.shortCacheWrite30m);
     const wOut = long ? wt.longOutput : wt.shortOutput;
-    const fresh = w.inputTpm * (1 - w.cacheRate);
-    const cached = w.inputTpm * w.cacheRate;
-    const normalized = fresh * wIn + cached * wCd + w.outputTpm * wOut;
-    steps.push(`Normalized TPM = uncached input ${fmt(fresh)} × ${fmt(wIn)} + cached input ${fmt(cached)} × ${fmt(wCd)} + output ${fmt(w.outputTpm)} × ${fmt(wOut)} = ${fmt(normalized)}`);
+    const share = inputShares(w);
+    if (share.warning) warnings.push(share.warning);
+    const fresh = w.inputTpm * share.fresh;
+    const cached = w.inputTpm * share.cached;
+    const written = w.inputTpm * share.written;
+    const normalized = fresh * wIn + cached * wCd + written * wWr + w.outputTpm * wOut;
+    const writeTerm = written > 0 ? ` + cache writes (${TTL_NAME[w.cacheTtl]}) ${fmt(written)} × ${fmt(wWr)}` : '';
+    steps.push(`Normalized TPM = uncached input ${fmt(fresh)} × ${fmt(wIn)} + cached input ${fmt(cached)} × ${fmt(wCd)}${writeTerm} + output ${fmt(w.outputTpm)} × ${fmt(wOut)} = ${fmt(normalized)}`);
     steps.push(`Raw PTUs = ${fmt(normalized)} ÷ ${fmt(sizing.inputTpmPerPtu)} TPM per PTU = ${fmt(normalized / sizing.inputTpmPerPtu)}`);
-    warnings.push('Cache-write tokens are not modeled.');
     return { normalizedTpm: normalized, rawPtus: normalized / sizing.inputTpmPerPtu, steps, warnings };
   }
+  // Older models have no cache-write category: cache writes are ordinary uncached input, and cached tokens are deducted entirely.
   const ratio = sizing.outputToInputRatio ?? 1;
   const fresh = w.inputTpm * (1 - w.cacheRate);
   const normalized = fresh + ratio * w.outputTpm;

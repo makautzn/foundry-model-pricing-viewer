@@ -15,7 +15,7 @@ const OFFER_HELP: Record<string, OfferHelp> = {
     title: 'Standard',
     summary: 'Pay per token on capacity shared with other customers. Best effort, no latency SLA.',
     items: [
-      { term: 'Billing', text: 'per 1M input, cached-input and output tokens; you pay only for what you use.' },
+      { term: 'Billing', text: 'per 1M input, cached-input and output tokens (plus cache writes for GPT-6 and newer); you pay only for what you use.' },
       { term: 'Global · Data Zones · Regional', text: 'where prompts are processed: in any Azure region, only within the EU, US or APAC data zone, or only within the Azure geography of your resource.' },
       { term: 'Best for', text: 'variable or bursty traffic, development and most production workloads. Microsoft recommends starting with Global Standard (lowest price, newest models, broadest regions).' },
     ],
@@ -37,7 +37,7 @@ const OFFER_HELP: Record<string, OfferHelp> = {
     summary: 'Dedicated model capacity, reserved in Provisioned Throughput Units (PTUs) and held for you whether or not you send requests. Suited to predictable, high-volume, latency-sensitive production traffic.',
     items: [
       { term: 'Billing', text: 'per PTU per hour, or with a 1-month or 1-year Azure reservation at a lower monthly rate. In this viewer the negotiated discount applies to the hourly rate, not to reservations.' },
-      { term: 'Sizing', text: 'the PTUs needed depend on model, peak TPM, input/output mix and cache rate. Each model has a minimum deployment size and an increment.' },
+      { term: 'Sizing', text: 'the PTUs needed depend on model, peak TPM, input/output mix and prompt caching (cache reads, and for GPT-6 and newer cache writes). Each model has a minimum deployment size and an increment.' },
       { term: 'Latency', text: 'guaranteed throughput with a latency target per model. PTU quota is granted per subscription, region and deployment type.' },
     ],
     docs: [

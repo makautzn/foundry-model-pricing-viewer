@@ -1,7 +1,7 @@
 import './style.css';
 import sizingJson from './data/ptu-sizing.json';
 import priorityJson from './data/priority-availability.json';
-import { buildCatalog, computePayg, computePtu, findSizing, workloadTpm, type Catalog, type CatalogModel, type Workload } from './lib/pricing';
+import { buildCatalog, computePayg, computePtu, findSizing, workloadTpm, type CacheTtl, type Catalog, type CatalogModel, type Workload } from './lib/pricing';
 import { chartOptions } from './lib/chartData';
 import type { PriorityAvailabilityFile, PtuSizingFile, Scope } from './lib/types';
 import { CURRENCIES, REGIONS, fetchAvailability, fetchPrices, type AvailabilityResponse, type PricesResponse } from './ui/api';
@@ -26,6 +26,8 @@ interface State {
   promptTokens: number;
   responseTokens: number;
   cacheRate: number; // percent
+  cacheWriteRate: number; // percent
+  cacheTtl: CacheTtl;
   avgToPeak: number; // percent
   hours: number;
   context: 'short' | 'long';
@@ -38,7 +40,7 @@ interface State {
 
 const DEFAULTS: State = {
   modelKey: 'gpt-5.2', region: 'westeurope', currency: 'USD', mode: 'tpm', tpm: 100_000, inputShare: 80, rpm: 1000,
-  promptTokens: 200, responseTokens: 20, cacheRate: 0, avgToPeak: 100, hours: 730, context: 'short', discount: 0, reservation: 'none',
+  promptTokens: 200, responseTokens: 20, cacheRate: 0, cacheWriteRate: 0, cacheTtl: '30m', avgToPeak: 100, hours: 730, context: 'short', discount: 0, reservation: 'none',
   chartsOpen: true, chartTab: 'perM', chartScope: 'global',
 };
 
@@ -149,7 +151,9 @@ const funnel = h('section', { class: 'funnel' },
       numField('rpm', 'Peak RPM', { min: 0, step: 10 }),
       numField('promptTokens', 'Avg prompt size', { min: 0, step: 10, suffix: 'tokens' }),
       numField('responseTokens', 'Avg response size', { min: 0, step: 10, suffix: 'tokens' }),
-      numField('cacheRate', 'Prompt cache rate', { min: 0, max: 100, step: 5, suffix: '%', hint: 'Share of input tokens served from cache.' }),
+      numField('cacheRate', 'Prompt cache rate', { min: 0, max: 100, step: 5, suffix: '%', hint: 'Share of input tokens served from cache (cache reads).' }),
+      numField('cacheWriteRate', 'Cache writes', { min: 0, max: 100, step: 5, suffix: '%', hint: 'Share of input tokens written to the prompt cache. Billed at the cache-write price and weighted more in PTU sizing. GPT-6 and newer.' }),
+      selectField('cacheTtl', 'Cache retention', [['30m', '30 minutes'], ['12h', '12 hours']], undefined, '12-hour cache writes cost twice as much as 30-minute ones.'),
     )),
   h('div', { class: 'stage stage-3' },
     stageTitle(3),
@@ -167,13 +171,21 @@ const funnel = h('section', { class: 'funnel' },
 );
 
 function syncFormVisibility() {
+  const writes = supportsCacheWrites();
   for (const el of funnel.querySelectorAll<HTMLElement>('[data-key]')) {
     const k = el.dataset.key;
     const tpmOnly = k === 'tpm' || k === 'inputShare';
     const rpmOnly = k === 'rpm' || k === 'promptTokens' || k === 'responseTokens';
-    el.hidden = (tpmOnly && state.mode !== 'tpm') || (rpmOnly && state.mode !== 'rpm') || (k === 'context' && !currentModel?.hasLongContext);
+    const writeOnly = k === 'cacheWriteRate' || k === 'cacheTtl';
+    el.hidden = (tpmOnly && state.mode !== 'tpm') || (rpmOnly && state.mode !== 'rpm') || (k === 'context' && !currentModel?.hasLongContext) || (writeOnly && !writes);
   }
   for (const b of modeToggle.querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === state.mode);
+}
+
+/** Cache writes are a separate token type only for models that publish cache-write prices or normalized PTU weights (GPT-6 and newer). */
+function supportsCacheWrites(): boolean {
+  if (!currentModel) return false;
+  return currentModel.hasCacheWrites || findSizing(currentModel.key, sizing)?.method === 'normalized';
 }
 
 /* ---------- tree & bubble ---------- */
@@ -255,6 +267,8 @@ function currentWorkload(): Workload {
     inputTpm: t.inputTpm,
     outputTpm: t.outputTpm,
     cacheRate: state.cacheRate / 100,
+    cacheWriteRate: supportsCacheWrites() ? state.cacheWriteRate / 100 : 0,
+    cacheTtl: state.cacheTtl === '12h' ? '12h' : '30m',
     avgToPeak: Math.min(1, Math.max(0, state.avgToPeak / 100)),
     hoursPerMonth: state.hours,
     context: currentModel?.hasLongContext ? state.context : 'short',
@@ -554,7 +568,7 @@ app.append(
         h('details', { class: 'notes' },
           h('summary', {}, 'Notes & data diagnostics'),
           h('div', { class: 'notes-body' },
-            h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage to all pay-as-you-go prices and to hourly PTU (PTU reservations stay at list price) and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache-write tokens, fine-tuning, and image/audio models are not modeled. SLA badges follow the offerings graphic; "US only" marks priority processing on Data Zones, which Microsoft Learn documents for Data Zone Standard (US) deployments only. Availability comes from the published meters.'),
+            h('p', {}, 'Retail list prices from the official Azure Retail Prices API; the negotiated discount is applied as a flat percentage to all pay-as-you-go prices and to hourly PTU (PTU reservations stay at list price) and does not replace your EA/MCA price sheet. PTU counts follow the sizing formulas published on Microsoft Learn and should be validated with a benchmark. Cache writes are modeled for models that publish cache-write prices (GPT-6 and newer); fine-tuning and image/audio models are not modeled. SLA badges follow the offerings graphic; "US only" marks priority processing on Data Zones, which Microsoft Learn documents for Data Zone Standard (US) deployments only. Availability comes from the published meters.'),
             diagnostics,
           ),
         )),

@@ -40,6 +40,7 @@
   --c-batch: #ffa94d;
   --c-input: #74c0fc;
   --c-cached: #63e6be;
+  --c-write: #ffd43b;
   --c-output: #ff8787;
   --pane-w: clamp(316px, 25vw, 340px);
   /* Tree geometry: a title column plus 3 + 2 + 3 + 2 boxes. The box width follows the tree's own width (cqw of .tree-scroll). */
@@ -95,6 +96,7 @@
   --c-batch: #d9480f;
   --c-input: #1c7ed6;
   --c-cached: #0b9a6d;
+  --c-write: #b08900;
   --c-output: #e03131;
   color-scheme: light;
 }
@@ -262,6 +264,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, .leaf:focus-vis
 .s-batch { stroke: var(--c-batch); }
 .f-input { fill: var(--c-input); }
 .f-cached { fill: var(--c-cached); }
+.f-write { fill: var(--c-write); }
 .f-output { fill: var(--c-output); }
 .f-term-hourly { fill: var(--c-provisioned); fill-opacity: .45; }
 .f-term-1m { fill: var(--c-provisioned); fill-opacity: .72; }

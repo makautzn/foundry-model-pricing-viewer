@@ -19,7 +19,7 @@ const item = (skuName: string, price: number, unit = '1M', extra: Partial<Retail
 });
 
 const baseWorkload: Workload = {
-  inputTpm: 200_000, outputTpm: 20_000, cacheRate: 0, avgToPeak: 1, hoursPerMonth: 730, context: 'short', discount: 0, reservation: 'none',
+  inputTpm: 200_000, outputTpm: 20_000, cacheRate: 0, cacheWriteRate: 0, cacheTtl: '30m', avgToPeak: 1, hoursPerMonth: 730, context: 'short', discount: 0, reservation: 'none',
 };
 
 describe('meter name decoding', () => {
@@ -119,6 +119,28 @@ describe('normalized-token sizing (GPT-6 and newer)', () => {
     const r = ptuRequirement(sizing, { ...baseWorkload, inputTpm: 100_000, outputTpm: 10_000, cacheRate: 0.5 });
     expect(r.normalizedTpm).toBeCloseTo(50_000 + 5_000 + 50_000);
   });
+
+  it('weights cache writes by retention, as the external calculator does for gpt-6.2-sol', () => {
+    const sizing = findSizing('gpt-6.2-sol', sizingFile) as ModelSizing;
+    const w: Workload = { ...baseWorkload, inputTpm: 1_000_000, outputTpm: 200_000, cacheRate: 0.5, cacheWriteRate: 0.5 };
+    const r30 = ptuRequirement(sizing, w);
+    expect(r30.normalizedTpm).toBeCloseTo(500_000 * 0.05 + 500_000 * 1.25 + 200_000 * 5); // 1,650,000
+    expect(roundPtus(r30.rawPtus, sizing.globalDzMin, sizing.globalDzIncrement)).toBe(560);
+    expect(r30.steps[0]).toContain('cache writes (30 min) 500.000 × 1,25');
+    expect(ptuRequirement(sizing, { ...w, cacheTtl: '12h' }).normalizedTpm).toBeCloseTo(25_000 + 500_000 * 2.5 + 1_000_000);
+  });
+
+  it('caps cache reads plus writes at 100% of input', () => {
+    const sizing = findSizing('gpt-6.2-sol', sizingFile) as ModelSizing;
+    const r = ptuRequirement(sizing, { ...baseWorkload, inputTpm: 1_000_000, outputTpm: 200_000, cacheRate: 0.7, cacheWriteRate: 0.5 });
+    expect(r.normalizedTpm).toBeCloseTo(700_000 * 0.05 + 300_000 * 1.25 + 1_000_000);
+    expect(r.warnings).toEqual(['Cache reads and writes exceed 100% of input; cache writes counted as 30%.']);
+  });
+
+  it('ignores cache writes for ratio-based models', () => {
+    const sizing = findSizing('gpt-5.2', sizingFile) as ModelSizing;
+    expect(ptuRequirement(sizing, { ...baseWorkload, cacheWriteRate: 0.5 }).normalizedTpm).toBe(360_000);
+  });
 });
 
 describe('costs', () => {
@@ -145,6 +167,24 @@ describe('costs', () => {
   it('reports unavailable combinations', () => {
     expect(computePayg(model, 'standard', 'regional', baseWorkload).available).toBe(false);
     expect(priceFor(model, 'batch', 'global', 'input', 'short')?.pricePerMillion).toBe(0.625);
+  });
+
+  it('bills cache writes at the cache-write price and falls back to the input price', () => {
+    const wCatalog = buildCatalog([...items, item('5 Cd Wr Gl', 1.5)]);
+    const wModel = wCatalog.byKey.get('gpt-5')!;
+    expect(wModel.hasCacheWrites).toBe(true);
+    expect(model.hasCacheWrites).toBe(false);
+    const w: Workload = { ...baseWorkload, inputTpm: 1000, outputTpm: 100, cacheRate: 0.2, cacheWriteRate: 0.3 };
+    const tok = (tpm: number) => (tpm * 730 * 60) / 1e6;
+    const std = computePayg(wModel, 'standard', 'global', w);
+    expect(std.lines.map((l) => [l.kind, l.label])).toEqual([
+      ['input', 'Input (uncached)'], ['cachedInput', 'Input (cached)'], ['cacheWrite', 'Cache writes (30 min)'], ['output', 'Output'],
+    ]);
+    expect(std.listMonthly).toBeCloseTo(tok(500) * 1.25 + tok(200) * 0.125 + tok(300) * 1.5 + tok(100) * 10, 6);
+    expect(std.warnings).toEqual([]);
+    const batch = computePayg(wModel, 'batch', 'global', w);
+    expect(batch.lines.find((l) => l.kind === 'cacheWrite')?.unitPricePerMillion).toBe(0.625);
+    expect(batch.warnings).toContain('No 30 min cache-write price published; cache writes billed at the input price.');
   });
 
   it('prices PTU hourly and with a monthly reservation, with break-even vs Standard', () => {

@@ -3,6 +3,7 @@ import {
   type BreakdownSegment, type ChartInput, type ChartOption, type OfferId, type PtuPricing,
 } from '../lib/chartData';
 import type { Scope } from '../lib/types';
+import { TTL_NAME } from '../lib/pricing';
 import { clear, h } from './dom';
 import { compactMoney, compactTokens, money, num, pct } from './format';
 import { decadeDomain, linearScale, logScale, logTicks, niceAxis, s } from './svg';
@@ -43,10 +44,11 @@ const TERM_NAME: Record<PtuPricing, string> = { hourly: 'Hourly', '1m': '1 month
 const TERM_LINE: Record<PtuPricing, string> = { hourly: 'PTU hourly', '1m': 'PTU 1-month', '1y': 'PTU 1-year' };
 const TERM_DASH: Record<PtuPricing, string | undefined> = { hourly: '6 3', '1m': '2 2.5', '1y': undefined };
 type SegKind = BreakdownSegment['kind'] | 'discount';
-const SEG_ORDER: SegKind[] = ['input', 'cachedInput', 'output', 'ptu', 'discount'];
+const SEG_ORDER: SegKind[] = ['input', 'cachedInput', 'cacheWrite', 'output', 'ptu', 'discount'];
 const SEG: Record<SegKind, { name: string; cls: string }> = {
   input: { name: 'Input', cls: 'f-input' },
   cachedInput: { name: 'Cached input', cls: 'f-cached' },
+  cacheWrite: { name: 'Cache writes', cls: 'f-write' },
   output: { name: 'Output', cls: 'f-output' },
   ptu: { name: 'PTUs', cls: 'f-provisioned' },
   discount: { name: 'Discount', cls: 'f-discount' },
@@ -146,9 +148,10 @@ function boxSwatch(cls: string): SVGSVGElement {
     s('rect', { class: `${cls} sw-box`, x: 0.5, y: 0.5, width: 9, height: 9, rx: 2 }));
 }
 
-type Shape = 'circle' | 'diamond' | 'triangle';
+type Shape = 'circle' | 'diamond' | 'triangle' | 'square';
 function marker(kind: Shape, x: number, y: number, cls: string, r = 4): SVGElement {
   if (kind === 'circle') return s('circle', { class: cls, cx: x, cy: y, r: r * 0.9 });
+  if (kind === 'square') return s('rect', { class: cls, x: x - r * 0.8, y: y - r * 0.8, width: r * 1.6, height: r * 1.6, rx: 1 });
   const d = kind === 'diamond'
     ? `M${x} ${y - r}L${x + r} ${y}L${x} ${y + r}L${x - r} ${y}Z`
     : `M${x} ${y - r}L${x + r} ${y + r * 0.8}L${x - r} ${y + r * 0.8}Z`;
@@ -645,13 +648,14 @@ export function buildCharts(
     const kinds = new Set<SegKind>();
     const bars: BarRow[] = rows.map((r) => {
       const res = r.option.result;
-      const cached = r.segments.some((x) => x.kind === 'cachedInput');
+      const cached = r.segments.some((x) => x.kind === 'cachedInput' || x.kind === 'cacheWrite');
       const segs: BarSeg[] = r.segments.map((x) => { kinds.add(x.kind); return { value: x.value, cls: SEG[x.kind].cls }; });
       const discounted = r.discount > 1e-9;
       if (discounted) { kinds.add('discount'); segs.push({ value: r.discount, cls: SEG.discount.cls }); }
       const segName = (k: BreakdownSegment['kind']) =>
         k === 'ptu' && res.kind === 'ptu' ? `${num(res.ptus, 0)} PTU · ${TERM_NAME[res.selectedPricing].toLowerCase()}`
-          : k === 'input' && cached ? 'Input (uncached)' : SEG[k].name;
+          : k === 'input' && cached ? 'Input (uncached)'
+            : k === 'cacheWrite' ? `Cache writes (${TTL_NAME[c.workload.cacheTtl]})` : SEG[k].name;
       return {
         label: shortName(r.option),
         segments: segs,
@@ -729,7 +733,9 @@ export function buildCharts(
     if (!rows.length) { empty('No pay-as-you-go option is published for this model in this region.'); return; }
     caption.textContent = `Retail list price per 1M tokens${c.workload.context === 'long' ? ' (long context)' : ''}, before your discount.`;
     const known = (v: number | null): v is number => v !== null;
-    const axis = niceAxis(Math.max(...rows.flatMap((r) => [r.input, r.cachedInput, r.output].filter(known))), 4);
+    const writes = rows.some((r) => r.cacheWrite !== null);
+    const writeLabel = `Cache write (${TTL_NAME[c.workload.cacheTtl]})`;
+    const axis = niceAxis(Math.max(...rows.flatMap((r) => [r.input, r.cachedInput, r.cacheWrite, r.output].filter(known))), 4);
     // Like the bar charts, the rows share the plot height (18-46 px); the axis labels take the last 17 px.
     const rowH = Math.max(18, Math.min(46, Math.floor((height - 19) / rows.length)));
     const mr = rowH >= 26 ? 5 : 4;
@@ -748,27 +754,29 @@ export function buildCharts(
     rows.forEach((r, i) => {
       const y = top + i * rowH;
       const cy = y + rowH / 2;
-      const vals = [r.input, r.cachedInput, r.output].filter(known);
+      const vals = [r.input, r.cachedInput, r.cacheWrite, r.output].filter(known);
       const precise = (v: number | null) => (v === null ? 'not published' : money(v, cur, { precise: true }));
       const yours = (v: number | null) => (v === null ? '–' : money(v * (1 - d), cur, { precise: true }));
       const g = s('g', {
         class: 'bar-row', tabindex: 0, role: 'img',
-        'aria-label': `${fullName(r.option)}: input ${precise(r.input)}, cached input ${precise(r.cachedInput)}, output ${precise(r.output)} per 1M tokens`,
+        'aria-label': `${fullName(r.option)}: input ${precise(r.input)}, cached input ${precise(r.cachedInput)}${writes ? `, ${writeLabel.toLowerCase()} ${precise(r.cacheWrite)}` : ''}, output ${precise(r.output)} per 1M tokens`,
       },
       s('rect', { class: 'hit', x: 0, y, width, height: rowH, rx: 4 }),
       s('text', { class: 'bar-label', x: labelW - 2, y: cy, dy: '0.35em', 'text-anchor': 'end' }, shortName(r.option)),
       s('line', { class: 'track', x1: sx(Math.min(...vals)), x2: sx(Math.max(...vals)), y1: cy, y2: cy }));
       if (r.cachedInput !== null) g.append(marker('diamond', sx(r.cachedInput), cy, 'mk f-cached', mr));
       if (r.input !== null) g.append(marker('circle', sx(r.input), cy, 'mk f-input', mr));
+      if (r.cacheWrite !== null) g.append(marker('square', sx(r.cacheWrite), cy, 'mk f-write', mr));
       if (r.output !== null) g.append(marker('triangle', sx(r.output), cy, 'mk f-output', mr));
       attachHover(g, r.option.id, {
         title: fullName(r.option),
         rows: [
           { label: 'Input / 1M', value: precise(r.input), sw: shapeSwatch('circle', 'f-input') },
           { label: 'Cached input / 1M', value: precise(r.cachedInput), cls: r.cachedInput === null ? 'warn' : '', sw: shapeSwatch('diamond', 'f-cached') },
+          ...(writes ? [{ label: `${writeLabel} / 1M`, value: precise(r.cacheWrite), cls: r.cacheWrite === null ? 'warn' : '', sw: shapeSwatch('square', 'f-write') }] : []),
           { label: 'Output / 1M', value: precise(r.output), sw: shapeSwatch('triangle', 'f-output') },
         ],
-        note: d > 0 ? `After your ${pct(d, 1)} discount: ${yours(r.input)} · ${yours(r.cachedInput)} · ${yours(r.output)}` : undefined,
+        note: d > 0 ? `After your ${pct(d, 1)} discount: ${[r.input, r.cachedInput, ...(writes ? [r.cacheWrite] : []), r.output].map(yours).join(' · ')}` : undefined,
       });
       svg.append(g);
     });
@@ -776,6 +784,7 @@ export function buildCharts(
     legend.append(
       legendItem(shapeSwatch('circle', 'f-input'), 'Input'),
       legendItem(shapeSwatch('diamond', 'f-cached'), 'Cached input'),
+      ...(writes ? [legendItem(shapeSwatch('square', 'f-write'), writeLabel)] : []),
       legendItem(shapeSwatch('triangle', 'f-output'), 'Output'),
     );
     const ptu = c.options.filter((o) => o.result.kind === 'ptu');

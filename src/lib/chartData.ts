@@ -295,6 +295,8 @@ export interface UnitPriceRow {
   option: ChartOption;
   input: number | null;
   cachedInput: number | null;
+  /** Cache-write price for the workload's cache retention; null when the model publishes none for this option. */
+  cacheWrite: number | null;
   output: number | null;
 }
 
@@ -305,7 +307,8 @@ export function listUnitPrices(input: ChartInput): UnitPriceRow[] {
     if (option.result.kind !== 'payg') continue;
     const offer = option.offer as Offer;
     const p = (d: Direction) => priceFor(input.model, offer, option.scope, d, input.workload.context)?.pricePerMillion ?? null;
-    rows.push({ option, input: p('input'), cachedInput: p('cachedInput'), output: p('output') });
+    const write = p(input.workload.cacheTtl === '12h' ? 'cacheWrite12h' : 'cacheWrite30m');
+    rows.push({ option, input: p('input'), cachedInput: p('cachedInput'), cacheWrite: write, output: p('output') });
   }
   return rows;
 }
